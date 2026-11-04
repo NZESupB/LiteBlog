@@ -164,10 +164,6 @@ export function revealElement(node) {
   })
 }
 
-export function highlightElement(node) {
-  return animateElement(node, { backgroundColor: ['transparent', getComputedStyle(node).getPropertyValue('--accent-soft').trim(), 'transparent'] }, { duration: 1600 })
-}
-
 // 独立 scale 属性保留按钮原有定位变换；不把中途的缩放矩阵当作下一次按压的基准。
 export function installPressMotion(root = document) {
   let pressed = null

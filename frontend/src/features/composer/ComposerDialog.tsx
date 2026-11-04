@@ -164,12 +164,9 @@ function ComposerForm({
   const macPicker = !iosPicker && (/Mac/.test(navigator.platform) || /Macintosh/.test(navigator.userAgent))
   const applePicker = iosPicker || macPicker
   const mobilePicker = iosPicker || /Android/.test(navigator.userAgent)
-  const pickerLabel = iosPicker ? '从相册选择图片' : mobilePicker ? '从相册选择照片或视频' : '选择照片或视频'
-  const pickerAccept = iosPicker
-    ? 'image/*'
-    : mobilePicker
-      ? 'image/*,video/*'
-      : 'image/*,video/*,.heic,.heif,.avif,.mov,.mp4'
+  const pickerLabel = mobilePicker ? '从相册选择照片或视频' : '选择照片或视频'
+  const pickerAccept = mobilePicker ? 'image/*,video/*' : 'image/*,video/*,.heic,.heif,.avif,.mov,.mp4'
+  const filePickerLabel = iosPicker ? '选择照片或文件' : '从文件导入 Live 原片'
   const guard = service.publishGuard(),
     task = state.imageTask
   const activeTask = Boolean(task && ['queued', 'running', 'uploading'].includes(task.status))
@@ -390,7 +387,9 @@ function ComposerForm({
       <div className="storage-hint live-photo-help" id={livePhotoHelpId}>
         {iosPicker && (
           <p>
-            <strong>从相册选择：</strong>iOS系统下，仅能上传静态图片。
+            点击“文件”，在系统选择器中选择“照片库”或“选择文件”。
+            <br />
+            <strong>从照片库选择：</strong>iOS系统下，仅能上传静态图片。
           </p>
         )}
         {applePicker ? (
@@ -440,22 +439,24 @@ function ComposerForm({
         {state.restoreError ? `恢复草稿失败：${state.restoreError}` : state.error}
       </p>
       <div className="compose-actions">
-        <button
-          className="btn-ghost pick"
-          type="button"
-          aria-label={pickerLabel}
-          title={pickerLabel}
-          disabled={state.busy || state.restoring}
-          onClick={() => album.current?.click()}
-        >
-          <Image className="icon" />
-        </button>
+        {!iosPicker && (
+          <button
+            className="btn-ghost pick"
+            type="button"
+            aria-label={pickerLabel}
+            title={pickerLabel}
+            disabled={state.busy || state.restoring}
+            onClick={() => album.current?.click()}
+          >
+            <Image className="icon" />
+          </button>
+        )}
         {applePicker && (
           <button
             className="btn-ghost pick-live-file"
             type="button"
-            aria-label="从文件导入 Live 原片"
-            title="从文件导入 Live 原片"
+            aria-label={filePickerLabel}
+            title={filePickerLabel}
             aria-describedby={livePhotoHelpId}
             disabled={state.busy || state.restoring}
             onClick={() => originals.current?.click()}
@@ -524,16 +525,18 @@ function ComposerForm({
           {guard || (editing ? '保存' : '发布')}
         </button>
       </div>
-      <input
-        ref={album}
-        className="album-input"
-        type="file"
-        accept={pickerAccept}
-        multiple
-        hidden
-        disabled={state.busy || state.restoring}
-        onChange={addPickedFiles}
-      />
+      {!iosPicker && (
+        <input
+          ref={album}
+          className="album-input"
+          type="file"
+          accept={pickerAccept}
+          multiple
+          hidden
+          disabled={state.busy || state.restoring}
+          onChange={addPickedFiles}
+        />
+      )}
       {applePicker && (
         <input
           ref={originals}

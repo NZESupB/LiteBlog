@@ -192,7 +192,8 @@ export function toggleEmojiPanel(input, trigger) {
     { signal: listeners.signal, capture: true },
   )
   window.addEventListener('resize', schedule, { signal: listeners.signal })
-  window.addEventListener('scroll', schedule, { signal: listeners.signal, capture: true })
+  // 表情网格自身滚动也会冒到 capture 监听上;面板内部滚动不改变面板位置,无需逐帧重新定位。
+  window.addEventListener('scroll', (event) => { if (!panel.contains(event.target)) schedule() }, { signal: listeners.signal, capture: true })
   window.visualViewport?.addEventListener('resize', schedule, { signal: listeners.signal })
   window.visualViewport?.addEventListener('scroll', schedule, { signal: listeners.signal })
   if (coarse) {

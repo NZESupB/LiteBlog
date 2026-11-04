@@ -156,5 +156,8 @@ export async function openStream(filename, backend, relativePath = filename, ran
 export async function deleteImage(filename, backend, relativePath = filename) {
   if (backend === WEBDAV) return webdav.deleteImage(filename, relativePath)
   if (backend !== LOCAL) return // 历史 onedrive 等已失效后端无可删,静默
-  await unlink(path.join(UPLOAD_DIR, relativePath || filename)).catch(() => {})
+  // 文件已不在与删除成功等价(对应 WebDAV 的 404);权限、磁盘等真实错误必须抛给调用方。
+  await unlink(path.join(UPLOAD_DIR, relativePath || filename)).catch((error) => {
+    if (error.code !== 'ENOENT') throw error
+  })
 }

@@ -47,6 +47,7 @@ function layoutImage() {
 }
 
 function resetView() {
+  cancelZoomFrame()
   zoom = 1
   pinch = null
   viewport.scrollTop = 0
@@ -54,6 +55,40 @@ function resetView() {
   imageEl.classList.remove('is-zoomed')
   imageEl.style.width = ''
   imageEl.style.height = ''
+}
+
+// 捏合/Ctrl+滚轮每帧只提交一次缩放：zoomAt 需要“读布局→改尺寸→再读布局”，
+// 逐事件执行会在一帧内强制多次同步重排。同一帧内缩放取最新值，平移累加，锚点取本帧首个事件。
+let zoomFrame = 0
+let zoomRequest = null
+const pendingZoom = () => zoomRequest?.value ?? zoom
+function cancelZoomFrame() {
+  if (zoomFrame) cancelAnimationFrame(zoomFrame)
+  zoomFrame = 0
+  zoomRequest = null
+}
+function queueZoom(value, clientX, clientY, panX = 0, panY = 0) {
+  zoomRequest ??= { clientX, clientY, panX: 0, panY: 0 }
+  zoomRequest.value = Math.max(1, Math.min(4, value))
+  zoomRequest.panX += panX
+  zoomRequest.panY += panY
+  zoomFrame ||= requestAnimationFrame(() => {
+    const request = zoomRequest
+    zoomFrame = 0
+    zoomRequest = null
+    zoomAt(request.value, request.clientX, request.clientY)
+    if (request.panX || request.panY) {
+      viewport.scrollLeft += request.panX
+      viewport.scrollTop += request.panY
+    }
+  })
+}
+
+// 双击/键盘这类离散操作立即生效：以挂起值为基准并取消挂起帧，避免下一帧旧请求覆盖本次结果。
+function zoomNow(next, clientX, clientY) {
+  const value = next(pendingZoom())
+  cancelZoomFrame()
+  zoomAt(value, clientX, clientY)
 }
 
 function zoomAt(value, clientX, clientY) {
@@ -434,12 +469,12 @@ viewport.addEventListener('click', (event) => { if (event.target === videoEl && 
 viewport.addEventListener('dblclick', (event) => {
   if (event.target !== imageEl) return
   event.preventDefault()
-  zoomAt(zoom > 1 ? 1 : 2, event.clientX, event.clientY)
+  zoomNow((current) => (current > 1 ? 1 : 2), event.clientX, event.clientY)
 })
 viewport.addEventListener('wheel', (event) => {
   if (!event.ctrlKey || imageEl.hidden) return
   event.preventDefault()
-  zoomAt(zoom * Math.exp(-event.deltaY * .01), event.clientX, event.clientY)
+  queueZoom(pendingZoom() * Math.exp(-event.deltaY * .01), event.clientX, event.clientY)
 }, { passive: false })
 const touchGeometry = (touches) => ({
   x: (touches[0].clientX + touches[1].clientX) / 2,
@@ -449,15 +484,14 @@ const touchGeometry = (touches) => ({
 viewport.addEventListener('touchstart', (event) => {
   if (event.touches.length !== 2 || imageEl.hidden || closing) return
   event.preventDefault()
-  pinch = { ...touchGeometry(event.touches), zoom }
+  pinch = { ...touchGeometry(event.touches), zoom: pendingZoom() }
 }, { passive: false })
 viewport.addEventListener('touchmove', (event) => {
   if (!pinch || event.touches.length !== 2) return
   event.preventDefault()
   const point = touchGeometry(event.touches)
-  if (pinch.distance > 0) zoomAt(pinch.zoom * point.distance / pinch.distance, pinch.x, pinch.y)
-  viewport.scrollLeft += pinch.x - point.x
-  viewport.scrollTop += pinch.y - point.y
+  const next = pinch.distance > 0 ? pinch.zoom * point.distance / pinch.distance : pendingZoom()
+  queueZoom(next, pinch.x, pinch.y, pinch.x - point.x, pinch.y - point.y)
   pinch.x = point.x
   pinch.y = point.y
 }, { passive: false })
@@ -481,7 +515,7 @@ document.addEventListener('keydown', (event) => {
   if (['+', '=', '-', '0'].includes(event.key) && !imageEl.hidden) {
     event.preventDefault()
     const rect = viewport.getBoundingClientRect()
-    zoomAt(event.key === '0' ? 1 : zoom * (event.key === '-' ? 1 / 1.25 : 1.25), rect.left + rect.width / 2, rect.top + rect.height / 2)
+    zoomNow((current) => (event.key === '0' ? 1 : current * (event.key === '-' ? 1 / 1.25 : 1.25)), rect.left + rect.width / 2, rect.top + rect.height / 2)
     return
   }
   if (event.key === ' ' || event.key === 'Enter') {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { MessageCircle, Pencil, Trash2 } from 'lucide-react'
 import { marked } from 'marked'
@@ -28,11 +28,11 @@ const FALLBACK_REACTIONS = [
   '🤔',
 ]
 
-export function PostCard({ post }: { post: Post }) {
+// 时间轴分页追加时既有 post 引用不变；memo 让新页加载、月份高亮切换等父级更新不再重渲染整列卡片。
+export const PostCard = memo(function PostCard({ post }: { post: Post }) {
   const { site, compose, changed, toast } = useApp()
-  const { postMenuId, setPostMenuId } = usePostMenu()
+  const { menu, setPostMenuId } = usePostMenu(post.id)
   const location = useLocation()
-  const menu = postMenuId === post.id
   const [comments, setComments] = useState(0)
   const [reactions, setReactions] = useState(post.reactions)
   const [prevReactions, setPrevReactions] = useState(post.reactions)
@@ -238,4 +238,4 @@ export function PostCard({ post }: { post: Post }) {
       toast(errorMessage(error))
     }
   }
-}
+})

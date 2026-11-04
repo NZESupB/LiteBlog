@@ -6,8 +6,8 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
-  type Dispatch,
   type SetStateAction,
 } from 'react'
 import { api } from '../lib/api'
@@ -22,27 +22,53 @@ interface AppState {
   revision: number
   changed: () => void
   compose: (post?: Post | null, origin?: HTMLElement | null) => void
-  composer: ComposerRequest | null
   closeComposer: () => void
   toast: (message: string) => void
   notifications: ReturnType<typeof createBrowserNotifications>
 }
-interface PostMenuState {
-  postMenuId: number | null
-  setPostMenuId: Dispatch<SetStateAction<number | null>>
+// 当前展开菜单的动态 ID 放在外部 store：每张卡片只订阅“自己是否展开”，
+// 切换菜单时只有前后两张卡片重渲染，而不是整条时间轴。
+function createPostMenuStore() {
+  let current: number | null = null
+  const listeners = new Set<() => void>()
+  return {
+    get: () => current,
+    set(next: SetStateAction<number | null>) {
+      const value = typeof next === 'function' ? next(current) : next
+      if (value === current) return
+      current = value
+      for (const listener of listeners) listener()
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+  }
 }
+type PostMenuStore = ReturnType<typeof createPostMenuStore>
 const AppContext = createContext<AppState | null>(null)
-const PostMenuContext = createContext<PostMenuState | null>(null)
+const PostMenuContext = createContext<PostMenuStore | null>(null)
+// 写作请求单独成一个 context：打开写作面板时只重渲染挂载它的宿主，
+// 时间轴与全部卡片不在容器变形的首帧里跟着重渲染。
+const ComposerContext = createContext<ComposerRequest | null>(null)
 export const useApp = () => {
   const value = useContext(AppContext)
   if (!value) throw new Error('应用尚未初始化')
   return value
 }
-export const usePostMenu = () => {
-  const value = useContext(PostMenuContext)
-  if (!value) throw new Error('应用尚未初始化')
-  return value
+export const usePostMenu = (postId: number) => {
+  const store = useContext(PostMenuContext)
+  if (!store) throw new Error('应用尚未初始化')
+  const menu = useSyncExternalStore(
+    store.subscribe,
+    () => store.get() === postId,
+    () => false,
+  )
+  return { menu, setPostMenuId: store.set }
 }
+export const useComposerRequest = () => useContext(ComposerContext)
 
 export function AppProviders({ children }: { children: ReactNode }) {
   const [site, setSite] = useState<Site | null>(null)
@@ -50,7 +76,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
   const [composer, setComposer] = useState<ComposerRequest | null>(null)
-  const [postMenuId, setPostMenuId] = useState<number | null>(null)
+  const [postMenu] = useState(createPostMenuStore)
   const [message, setMessage] = useState('')
   const [notifications] = useState(() =>
     createBrowserNotifications({
@@ -74,7 +100,6 @@ export function AppProviders({ children }: { children: ReactNode }) {
     const source = origin || (document.activeElement instanceof HTMLElement ? document.activeElement : null)
     setComposer((current) => current || { post, origin: source })
   }, [])
-  const menuValue = useMemo(() => ({ postMenuId, setPostMenuId }), [postMenuId])
   const value = useMemo<AppState>(
     () => ({
       site: site!,
@@ -82,12 +107,11 @@ export function AppProviders({ children }: { children: ReactNode }) {
       revision,
       changed,
       compose,
-      composer,
       closeComposer,
       toast: setMessage,
       notifications,
     }),
-    [site, refresh, revision, changed, compose, composer, closeComposer, notifications],
+    [site, refresh, revision, changed, compose, closeComposer, notifications],
   )
   useEffect(() => {
     const controller = new AbortController()
@@ -110,7 +134,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
   }, [site])
   useEffect(() => notifications.start(), [notifications])
   const userId = site?.user?.id
-  useEffect(() => setPostMenuId(null), [userId])
+  useEffect(() => postMenu.set(null), [postMenu, userId])
   useEffect(() => {
     if (userId) void notifications.autoEnable().catch(() => {})
   }, [notifications, userId])
@@ -130,16 +154,18 @@ export function AppProviders({ children }: { children: ReactNode }) {
     )
   return (
     <AppContext.Provider value={value}>
-      <PostMenuContext.Provider value={menuValue}>
-        {children}
-        {message && (
-          <div className="toast" role="status">
-            {message}
-            <button onClick={() => setMessage('')} aria-label="关闭提示">
-              ×
-            </button>
-          </div>
-        )}
+      <PostMenuContext.Provider value={postMenu}>
+        <ComposerContext.Provider value={composer}>
+          {children}
+          {message && (
+            <div className="toast" role="status">
+              {message}
+              <button onClick={() => setMessage('')} aria-label="关闭提示">
+                ×
+              </button>
+            </div>
+          )}
+        </ComposerContext.Provider>
       </PostMenuContext.Provider>
     </AppContext.Provider>
   )

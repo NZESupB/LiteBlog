@@ -4,14 +4,18 @@ export function attachComposerViewport(overlay) {
   const scroller = overlay.querySelector('.composer-body')
   let frame = 0
   let disposed = false
+  // visualViewport 的 scroll 在键盘动画期间逐帧触发;值没变就不写,避免对遮罩上的
+  // CSS 变量做无效写入而触发整棵写作表单的样式重算。
+  let lastHeight = -1
+  let lastOffset = -1
 
   function sync() {
     frame = 0
     if (disposed) return
     const height = viewport?.height || window.innerHeight
     const offset = viewport?.offsetTop || 0
-    overlay.style.setProperty('--composer-viewport-height', `${height}px`)
-    overlay.style.setProperty('--composer-viewport-top', `${offset}px`)
+    if (height !== lastHeight) overlay.style.setProperty('--composer-viewport-height', `${(lastHeight = height)}px`)
+    if (offset !== lastOffset) overlay.style.setProperty('--composer-viewport-top', `${(lastOffset = offset)}px`)
     const unzoomed = !viewport || Math.abs(viewport.scale - 1) < .05
     const compact = unzoomed && (window.innerHeight - height > 120 || height < 520)
     overlay.classList.toggle('keyboard-open', compact)

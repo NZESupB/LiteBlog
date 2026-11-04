@@ -1,38 +1,17 @@
 import { api } from '../../lib/api'
-import { streamSse, formatBytes } from '../../native/utils.js'
 import { createDraftStorage } from '../../native/features/composer/draft-storage.js'
 import { normalizeMediaFiles } from '../../native/live-photo.js'
 import { isVideoFile, materializePickedFile, readVideoPoster } from '../../native/media.js'
-import {
-  uploadVideo,
-  waitForVideoUpload,
-  cancelVideoUpload,
-  retryVideoUpload,
-  selectVideoVariant,
-  formatVideoElapsed,
-} from '../../native/video-upload.js'
+import { uploadVideo, waitForVideoUpload, cancelVideoUpload, retryVideoUpload, selectVideoVariant } from '../../native/video-upload.js'
 import { prepareImage } from './image-processing.js'
+import { newDraftId, forgetDraftId, preview, serializeFile, restoreFile } from './composer-draft.js'
+import { createComposerAi, activeImage } from './composer-ai.js'
 
-export const newDraftId = () =>
-  globalThis.crypto?.randomUUID?.() || `draft-${Date.now()}-${Math.random().toString(16).slice(2)}`
-export function draftIdFor(userId, post) {
-  if (post) return `post-${post.id}`
-  const key = `compose-draft-id:${location.origin}:${userId}`
-  try {
-    let id = localStorage.getItem(key)
-    if (!id) {
-      id = newDraftId()
-      localStorage.setItem(key, id)
-    }
-    return id
-  } catch {
-    return newDraftId()
-  }
-}
+// 兼容既有导入路径：草稿 ID 与进度文案分别由 composer-draft.js / upload-progress.js 提供。
+export { newDraftId, draftIdFor } from './composer-draft.js'
+export { uploadProgressText } from './upload-progress.js'
+
 const pendingStates = ['processing', 'uploading', 'selecting']
-const activeImage = (task) => task && ['queued', 'running', 'uploading'].includes(task.status)
-const preview = (draftId, name) =>
-  name ? `/api/drafts/${encodeURIComponent(draftId)}/preview/${encodeURIComponent(name)}` : ''
 const failureDetail = (error) =>
   `${error.name && error.name !== 'Error' ? `${error.name}：` : ''}${error.message || error}`
 
@@ -51,10 +30,7 @@ export function createComposerService({
     videos = new Map()
   let disposed = false,
     finished = false,
-    ready,
-    imageTimer,
-    polishController,
-    polishTimer
+    ready
   const storage =
     providedStorage ||
     createDraftStorage(
@@ -97,38 +73,7 @@ export function createComposerService({
       publicImages: state.publicImages,
       keep: state.keep.map((item) => item.id),
       imageJobId: state.imageJobId,
-      files: state.files
-        .filter((file) => !file._parsing)
-        .map((file) => ({
-          id: file._id,
-          name: file.name || '',
-          type: file.type || '',
-          status: file._status,
-          filename: file._name || '',
-          jobId: file._jobId || '',
-          kind: file._kind || 'image',
-          poster: file._poster || '',
-          duration: file._duration || null,
-          originalReady: Boolean(file._originalReady),
-          motion: file._motion?._name || '',
-          motionStatus: file._motion?._status || '',
-          videoJobId: file._videoJobId || '',
-          videoResult: file._videoResult || null,
-          clientUploadId: file._clientUploadId || '',
-          fingerprint: file._fingerprint || '',
-          motionJobId: file._motion?._videoJobId || '',
-          motionOriginalReady: Boolean(file._motion?._originalReady),
-          motionResult: file._motion?._videoResult || null,
-          motionClientUploadId: file._motion?._clientUploadId || '',
-          motionFingerprint: file._motion?._fingerprint || '',
-          source: file._source || null,
-          warnings: file._warnings || [],
-          needsReview: Boolean(file._needsReview),
-          motionName: file._motion?.name || '',
-          error: file._errMsg || '',
-          cacheError: file._cacheError || '',
-          readError: Boolean(file._readError),
-        })),
+      files: state.files.filter((file) => !file._parsing).map(serializeFile),
     }
   }
   function persistDraft() {
@@ -146,6 +91,16 @@ export function createComposerService({
     controllers.add(current)
     return current
   }
+  const ai = createComposerAi({
+    state,
+    emit,
+    fail,
+    request,
+    draftId,
+    ready: () => ready,
+    isDisposed: () => disposed,
+    onNotice,
+  })
   async function removeCached(id) {
     try {
       await storage.removeDraftFile(draftId, id)
@@ -366,43 +321,8 @@ export function createComposerService({
       const jobs = new Map((remote.videoJobs || []).map((job) => [job.uploadId, job]))
       for (const entry of Array.isArray(saved.files) ? saved.files : []) {
         const kind = entry.kind || 'image'
-        const item = {
-          _id: entry.id || newDraftId(),
-          name: entry.name || '',
-          type: entry.type || '',
-          _kind: kind,
-          _name: entry.filename || '',
-          _status: entry.filename ? 'done' : 'error',
-          _jobId: entry.jobId || '',
-          _url: preview(draftId, kind === 'video' ? entry.poster : entry.filename),
-          _poster: entry.poster || '',
-          _duration: entry.duration,
-          _videoJobId: entry.videoJobId || '',
-          _videoResult: entry.videoResult || null,
-          _clientUploadId: entry.clientUploadId || '',
-          _fingerprint: entry.fingerprint || '',
-          _source: entry.source || null,
-          _warnings: entry.warnings || [],
-          _originalReady: Boolean(entry.originalReady),
-          _needsReview: Boolean(entry.needsReview),
-          _errMsg: entry.error || (entry.filename ? '' : '请重新选择原件继续处理'),
-          _cacheError: entry.cacheError || '',
-          _readError: Boolean(entry.readError),
-        }
+        const item = restoreFile(entry, draftId)
         state.files.push(item)
-        if (entry.motion || entry.motionJobId || entry.motionStatus)
-          item._motion = {
-            _id: newDraftId(),
-            _parent: item,
-            name: entry.motionName || '实况视频',
-            _name: entry.motion || '',
-            _status: entry.motion ? 'done' : 'error',
-            _videoJobId: entry.motionJobId || '',
-            _videoResult: entry.motionResult || null,
-            _originalReady: Boolean(entry.motionOriginalReady),
-            _clientUploadId: entry.motionClientUploadId || '',
-            _fingerprint: entry.motionFingerprint || '',
-          }
         for (const video of [kind === 'video' ? item : null, item._motion].filter(Boolean)) {
           if (video._readError) continue
           const job = jobs.get(video._videoJobId),
@@ -472,7 +392,7 @@ export function createComposerService({
         )
           void runVideo(restoredItem._motion, group.motion, false)
       }
-      if (state.imageJobId) void refreshImage()
+      if (state.imageJobId) void ai.refreshImage()
     } catch (error) {
       if (!disposed) state.restoreError = error.message || '媒体恢复失败'
     } finally {
@@ -627,136 +547,6 @@ export function createComposerService({
       emit()
     }
   }
-  async function refreshImage() {
-    clearTimeout(imageTimer)
-    const id = state.imageJobId
-    if (!id || disposed) return
-    try {
-      const result = await request(`/api/image-jobs/${encode(id)}`)
-      if (disposed || state.imageJobId !== id) return
-      state.imageTask = result.task
-      emit()
-    } catch (error) {
-      fail(error)
-    }
-    if (!disposed && activeImage(state.imageTask)) imageTimer = setTimeout(refreshImage, 3000)
-  }
-  async function imageAction(kind) {
-    if (disposed || state.imageBusy || state.busy) return
-    if (kind === 'use') {
-      const task = state.imageTask
-      if (task?.status === 'succeeded' && !state.files.some((file) => file._jobId === task.id))
-        state.files.push({
-          _id: newDraftId(),
-          _jobId: task.id,
-          _name: task.filename,
-          _url: task.previewUrl,
-          _status: 'done',
-          _kind: 'image',
-          name: 'AI 配图',
-          type: task.mime || 'image/png',
-        })
-      emit()
-      return
-    }
-    if (kind === 'start' && !state.content.trim()) {
-      fail(new Error('先写点内容再生成配图'))
-      return
-    }
-    state.imageBusy = true
-    state.error = ''
-    emit(false)
-    try {
-      await ready
-      const id = state.imageJobId
-      const url =
-        kind === 'start'
-          ? '/api/image-jobs'
-          : `/api/image-jobs/${encode(id)}${kind === 'retry' ? '/retry' : ''}`
-      const result = await request(url, {
-        method: kind === 'cancel' ? 'DELETE' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: kind === 'start' ? JSON.stringify({ draftId, text: state.content.trim() }) : undefined,
-      })
-      if (disposed) {
-        if (result.task?.id) await request(`/api/image-jobs/${encode(result.task.id)}`, { method: 'DELETE' })
-        return
-      }
-      state.imageJobId = result.task?.id || id
-      state.imageTask = result.task || state.imageTask
-      await refreshImage()
-    } catch (error) {
-      fail(error)
-    } finally {
-      state.imageBusy = false
-      emit()
-    }
-  }
-  function closePolish() {
-    polishController?.abort()
-    clearInterval(polishTimer)
-    state.polish.open = false
-    state.polish.running = false
-    emit(false)
-  }
-  async function polish() {
-    if (state.polish.running || disposed) return
-    const text = state.content.trim()
-    if (!text) {
-      fail(new Error('先写点内容再优化'))
-      return
-    }
-    const current = new AbortController()
-    polishController = current
-    state.error = ''
-    state.polish = { open: true, running: true, origin: text, result: '', status: '思考中…0s' }
-    emit(false)
-    const started = Date.now()
-    let thinking = 0,
-      gotContent = false
-    const tick = () => {
-      if (!gotContent) {
-        state.polish.status = thinking
-          ? `思考中…（${thinking} 字）`
-          : `思考中…${Math.floor((Date.now() - started) / 1000)}s`
-        emit(false)
-      }
-    }
-    polishTimer = setInterval(tick, 500)
-    try {
-      await streamSse(
-        '/api/llm/polish',
-        { text },
-        (event) => {
-          if (current.signal.aborted || disposed) return
-          if (event.reasoning) {
-            thinking += event.reasoning.length
-            tick()
-          }
-          if (event.delta) {
-            gotContent = true
-            state.polish.result += event.delta
-            state.polish.status = '生成中…'
-            emit(false)
-          }
-        },
-        current.signal,
-      )
-      state.polish.status = state.polish.result.trim() ? '已完成，可对照后决定是否采用' : 'AI 未返回有效结果'
-    } catch (error) {
-      if (!current.signal.aborted) {
-        if (error.code === 'LLM_NOT_CONFIGURED') location.hash = '#/settings/ai'
-        fail(error)
-      }
-    } finally {
-      if (polishController === current) {
-        clearInterval(polishTimer)
-        polishController = null
-        state.polish.running = false
-        emit(false)
-      }
-    }
-  }
   function publishGuard() {
     if (state.restoreError) return '恢复失败，请重新打开编辑器'
     if (state.busy) return '正在保存…'
@@ -803,12 +593,7 @@ export function createComposerService({
       state.busy = false
       emit(false)
       storage.clearComposeState(draftId)
-      if (!post)
-        try {
-          localStorage.removeItem(`compose-draft-id:${location.origin}:${userId}`)
-        } catch {
-          /* 存储拒绝不改变发布结果。 */
-        }
+      if (!post) forgetDraftId(userId)
       onPublished(result)
       try {
         await storage.clearDraftFiles(draftId)
@@ -832,11 +617,7 @@ export function createComposerService({
       await request(`/api/drafts/${encode(draftId)}`, { method: 'DELETE' })
       finished = true
       storage.clearComposeState(draftId)
-      try {
-        localStorage.removeItem(`compose-draft-id:${location.origin}:${userId}`)
-      } catch {
-        /* 远端删除已完成。 */
-      }
+      forgetDraftId(userId)
       try {
         await storage.clearDraftFiles(draftId)
       } catch (error) {
@@ -856,18 +637,12 @@ export function createComposerService({
     persistDraft()
     disposed = true
     window.removeEventListener('pagehide', persistDraft)
-    clearTimeout(imageTimer)
-    clearInterval(polishTimer)
-    polishController?.abort()
+    ai.dispose({ finished })
     for (const current of controllers) current.abort()
     for (const item of state.files) revoke(item)
     controllers.clear()
     videos.clear()
     listeners.clear()
-    if (!finished && state.imageJobId && !state.files.some((file) => file._jobId === state.imageJobId))
-      void request(`/api/image-jobs/${encode(state.imageJobId)}`, { method: 'DELETE' }).catch((error) =>
-        onNotice(`取消未采用的配图失败：${error.message}`),
-      )
   }
   return {
     getState: () => snapshot,
@@ -892,52 +667,12 @@ export function createComposerService({
     retryImage: processImage,
     retryVideo,
     selectVariant,
-    imageAction,
-    polish,
-    closePolish,
-    adoptPolish() {
-      if (!state.polish.running && state.polish.result.trim()) {
-        state.content = state.polish.result.trim()
-        closePolish()
-        emit()
-      }
-    },
+    imageAction: ai.imageAction,
+    polish: ai.polish,
+    closePolish: ai.closePolish,
+    adoptPolish: ai.adoptPolish,
     publishGuard,
     publish,
     discard,
   }
-}
-
-export function uploadProgressText(item) {
-  const progress = item._progress || item._videoResult
-  const labels = {
-    hashing: '校验原文件',
-    connection: '等待网络恢复',
-    receiving: '接收原文件',
-    queued: '原件已接收，等待处理',
-    verifying_source: '验证原文件',
-    saving_original: '保存原文件',
-    probing: '读取视频信息',
-    compression_queued: '后台压缩排队中',
-    planning: '建立检查点',
-    audio: '处理音轨',
-    merging: '合并视频',
-    comparing: '对比两份版本',
-    saving_compressed: '保存压缩版本',
-    compressing: '压缩中',
-    remuxing: '优化视频封装',
-    validating: '校验压缩结果',
-    poster: '生成视频封面',
-    registering: '登记视频结果',
-    saving: '保存中',
-    waiting: '处理已暂停',
-  }
-  if (progress && labels[progress.phase]) {
-    if (['compressing', 'remuxing'].includes(progress.phase))
-      return `${labels[progress.phase]} ${Math.floor(progress.progress || 0)}% · ${Number.isFinite(progress.estimatedRemainingMs) ? `预计剩余约 ${formatVideoElapsed(progress.estimatedRemainingMs)}` : '预计时间计算中…'}`
-    return labels[progress.phase]
-  }
-  if (item._originalReady) return '后台处理中'
-  if (progress?.total > 0) return `上传中 ${formatBytes(progress.loaded ?? progress.received ?? 0)} / ${formatBytes(progress.total)}`
-  return item._status === 'processing' ? '处理中' : '上传中'
 }

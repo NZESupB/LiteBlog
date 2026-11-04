@@ -5,6 +5,13 @@ import { db, AVATAR_DIR, hashPassword, verifyPassword } from '../db.js'
 import { createSession, clearSession, requireAuth } from '../auth.js'
 import { avatarUrl } from '../services/site.js'
 
+// 头像文件删除：文件已不在视为成功；其余错误只记录，不影响已提交的数据库结果，也不掩盖调用方的原始错误。
+async function removeAvatarFile(filename) {
+  await unlink(path.join(AVATAR_DIR, filename)).catch((error) => {
+    if (error.code !== 'ENOENT') console.warn(`删除头像文件 ${filename} 失败: ${error.message}`)
+  })
+}
+
 export function registerAccount(app) {
   app.post('/api/login', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) || {}
@@ -79,16 +86,16 @@ export function registerAccount(app) {
     try {
       db.prepare('UPDATE users SET avatar_filename = ? WHERE id = ?').run(filename, me.id)
     } catch (error) {
-      await unlink(target).catch(() => {})
+      await removeAvatarFile(filename)
       throw error
     }
-    if (current?.avatar_filename) await unlink(path.join(AVATAR_DIR, current.avatar_filename)).catch(() => {})
+    if (current?.avatar_filename) await removeAvatarFile(current.avatar_filename)
     return c.json({ ok: true, avatarUrl: avatarUrl(filename) })
   })
   app.delete('/api/profile/avatar', requireAuth, async (c) => {
     const current = db.prepare('SELECT avatar_filename FROM users WHERE id = ?').get(c.get('user').id)
     db.prepare('UPDATE users SET avatar_filename = NULL WHERE id = ?').run(c.get('user').id)
-    if (current?.avatar_filename) await unlink(path.join(AVATAR_DIR, current.avatar_filename)).catch(() => {})
+    if (current?.avatar_filename) await removeAvatarFile(current.avatar_filename)
     return c.json({ ok: true, avatarUrl: null })
   })
   app.post('/api/password', requireAuth, async (c) => {

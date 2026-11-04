@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import { useApp } from '../../app/AppProviders'
 import { api } from '../../lib/api'
 import { JOURNAL_WRITE_ANCHOR_ID } from '../../lib/dom-ids'
@@ -105,11 +105,17 @@ export function Timeline() {
     document.querySelectorAll('.day-group').forEach((node) => observer.observe(node))
     return () => observer.disconnect()
   }, [page.posts])
-  const groups = new Map<string, Post[]>()
-  for (const post of page.posts) {
-    const label = dateLabel(post.created_at)
-    groups.set(label, [...(groups.get(label) || []), post])
-  }
+  // 滚动经过月份边界会更新 activeMonth；分组只随数据变化重算，不在每次高亮切换时重建。
+  const groups = useMemo(() => {
+    const result = new Map<string, Post[]>()
+    for (const post of page.posts) {
+      const label = dateLabel(post.created_at)
+      const group = result.get(label)
+      if (group) group.push(post)
+      else result.set(label, [post])
+    }
+    return result
+  }, [page.posts])
   return (
     <>
       <div className="journal-heading">

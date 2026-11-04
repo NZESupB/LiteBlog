@@ -5,12 +5,12 @@ import { Timeline } from '../features/timeline/Timeline'
 import { SinglePost, Gallery } from '../features/posts/Pages'
 import { Account, Login } from '../features/session/Account'
 import { Settings } from '../features/settings/Settings'
-import { useApp } from './AppProviders'
+import { useApp, useComposerRequest } from './AppProviders'
 import { UpdatePrompt } from './UpdatePrompt'
 import { RouteMotion } from './RouteMotion'
 const ComposerDialog = lazy(() => import('../features/composer/ComposerDialog'))
 export function App() {
-  const { composer, closeComposer } = useApp(),
+  const { closeComposer } = useApp(),
     location = useLocation()
   const previousRoute = useRef(location.pathname)
   useEffect(() => {
@@ -43,11 +43,17 @@ export function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Layout>
-      {composer && (
-        <Suspense fallback={null}>
-          <ComposerDialog post={composer.post} origin={composer.origin} />
-        </Suspense>
-      )}
+      <ComposerHost />
     </>
+  )
+}
+// 只有写作宿主订阅写作请求：打开/关闭面板不会让 Layout、时间轴与卡片重渲染。
+function ComposerHost() {
+  const composer = useComposerRequest()
+  if (!composer) return null
+  return (
+    <Suspense fallback={null}>
+      <ComposerDialog post={composer.post} origin={composer.origin} />
+    </Suspense>
   )
 }

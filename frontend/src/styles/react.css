@@ -119,9 +119,11 @@ form.settings-card,
   background: none;
   border: none;
 }
-.post-menu .post-menu-comment:hover {
-  background: var(--accent-soft);
-  color: var(--accent-deep);
+@media (hover: hover) and (pointer: fine) {
+  .post-menu .post-menu-comment:hover {
+    background: var(--accent-soft);
+    color: var(--accent-deep);
+  }
 }
 .post-menu .post-menu-comment .icon {
   width: 15px;
@@ -148,9 +150,11 @@ form.settings-card,
   font-size: var(--fs-caption);
   border-radius: var(--radius-sm);
 }
-.comment-form-close:hover {
-  background: var(--fill);
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .comment-form-close:hover {
+    background: var(--fill);
+    color: var(--ink);
+  }
 }
 .comment {
   display: flex;
@@ -222,12 +226,15 @@ form.settings-card,
   cursor: pointer;
   overflow-wrap: anywhere;
   transition:
-    background 0.15s ease,
+    background-color 0.15s ease,
     color 0.15s ease;
 }
-.comment-reply-quote:hover {
-  background: var(--fill-strong);
-  color: var(--ink);
+/* 触屏点按后 :hover 会粘滞，悬停反馈只给精细指针。 */
+@media (hover: hover) and (pointer: fine) {
+  .comment-reply-quote:hover {
+    background: var(--fill-strong);
+    color: var(--ink);
+  }
 }
 .comment-text {
   margin: 4px 0 0;
@@ -259,13 +266,15 @@ form.settings-card,
     color 0.15s ease,
     background-color 0.15s ease;
 }
-.comment-action-btn:hover {
-  color: var(--accent-deep);
-  background: var(--fill);
-}
-.comment-action-btn.delete:hover {
-  color: var(--danger);
-  background: var(--fill);
+@media (hover: hover) and (pointer: fine) {
+  .comment-action-btn:hover {
+    color: var(--accent-deep);
+    background: var(--fill);
+  }
+  .comment-action-btn.delete:hover {
+    color: var(--danger);
+    background: var(--fill);
+  }
 }
 .journal-empty {
   text-align: center;

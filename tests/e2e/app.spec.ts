@@ -493,23 +493,27 @@ for (const device of pickerPlatforms) {
     await expect(page.locator('.toast').filter({ hasText: '正在打开写作面板' })).toHaveCount(0)
     await expect(page.locator('.pick-live-file')).toHaveCount(device.apple ? 1 : 0)
     await expect(page.locator('.camera-input')).toHaveCount(device.mobile ? 1 : 0)
-    await expect(page.locator('.album-input')).toHaveAttribute(
-      'accept',
-      device.ios
-        ? 'image/*'
-        : device.mobile
-          ? 'image/*,video/*'
-          : 'image/*,video/*,.heic,.heif,.avif,.mov,.mp4',
-    )
-    await expect(page.locator('.album-input')).not.toHaveAttribute('capture')
-    if (device.ios)
+    await expect(page.locator('.compose-actions .pick')).toHaveCount(device.ios ? 0 : 1)
+    await expect(page.locator('.album-input')).toHaveCount(device.ios ? 0 : 1)
+    if (!device.ios) {
+      await expect(page.locator('.album-input')).toHaveAttribute(
+        'accept',
+        device.mobile ? 'image/*,video/*' : 'image/*,video/*,.heic,.heif,.avif,.mov,.mp4',
+      )
+      await expect(page.locator('.album-input')).not.toHaveAttribute('capture')
+    } else {
+      await expect(page.locator('.pick-live-file')).toHaveAccessibleName('选择照片或文件')
+      await expect(page.locator('.live-photo-help')).toContainText('在系统选择器中选择“照片库”或“选择文件”')
       await expect(page.locator('.live-photo-help')).toContainText('iOS系统下，仅能上传静态图片。')
+    }
     if (device.apple) {
       const choosing = page.waitForEvent('filechooser')
       await page.locator('.pick-live-file').click()
       const chooser = await choosing
       expect(await chooser.element().getAttribute('class')).toContain('originals-input')
       expect(chooser.isMultiple()).toBe(true)
+      expect(await chooser.element().getAttribute('accept')).toContain('image/*,video/*')
+      expect(await chooser.element().getAttribute('capture')).toBeNull()
       await chooser.setFiles([])
       await page.locator('.originals-input').dispatchEvent('cancel', { bubbles: true })
       await expect(page.locator('.composer-overlay')).toHaveAttribute('open', '')
@@ -520,7 +524,17 @@ for (const device of pickerPlatforms) {
       await expect(page.locator('.live-photo-guide')).toHaveAttribute('open', '')
       await expect(page.locator('.live-photo-guide')).toContainText('同批选中原照片和配套 MOV')
     }
-    await page.locator('.album-input').dispatchEvent('cancel', { bubbles: true })
+    if (device.mobile) {
+      const choosing = page.waitForEvent('filechooser')
+      await page.locator('.compose-actions .camera').click()
+      const chooser = await choosing
+      expect(await chooser.element().getAttribute('class')).toBe('camera-input')
+      expect(await chooser.element().getAttribute('capture')).toBe('environment')
+      expect(await chooser.element().getAttribute('accept')).toBe('image/*')
+      await chooser.setFiles([])
+      await page.locator('.camera-input').dispatchEvent('cancel', { bubbles: true })
+    }
+    if (!device.ios) await page.locator('.album-input').dispatchEvent('cancel', { bubbles: true })
     await expect(page.locator('.composer-overlay')).toHaveAttribute('open', '')
     await page.keyboard.press('Escape')
     await expect(page.locator('.composer-overlay')).toHaveCount(0)

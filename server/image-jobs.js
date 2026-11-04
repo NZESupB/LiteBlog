@@ -139,7 +139,7 @@ async function performDraftCleanup(userId, draftId) {
     files.set(`${job.storage}:${job.storage_path || job.filename}`, { filename: job.filename, storage: job.storage, storage_path: job.storage_path })
   }
   for (const row of files.values()) {
-    if (!imageReferenced(row.filename)) await deleteImage(row.filename, row.storage, row.storage_path || row.filename).catch(() => {})
+    if (!imageReferenced(row.filename)) await deleteImage(row.filename, row.storage, row.storage_path || row.filename).catch((error) => console.warn(`清理未采用配图 ${row.filename} 失败：${error.message}`))
   }
   return files.size
 }
@@ -460,7 +460,7 @@ imageJobsApp.delete('/:id', requireAuth, async (c) => {
   if (row.filename) {
     db.prepare('DELETE FROM pending_uploads WHERE filename = ? AND user_id = ?').run(row.filename, row.user_id)
     const reference = db.prepare('SELECT 1 FROM images WHERE filename = ? LIMIT 1').get(row.filename)
-    if (!reference) await deleteImage(row.filename, row.storage, row.storage_path || row.filename).catch(() => {})
+    if (!reference) await deleteImage(row.filename, row.storage, row.storage_path || row.filename).catch((error) => console.warn(`删除已取消配图 ${row.filename} 失败：${error.message}`))
   }
   return c.json({ ok: true })
 })

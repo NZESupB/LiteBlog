@@ -8,8 +8,14 @@ export function Archive({
   active: string
   onPick: (month: string) => void
 }) {
-  const ref = useRef<HTMLElement>(null)
-  const drag = useRef<{ start: string; current: string; moved: boolean } | null>(null)
+  // 刻度条是 fixed 定位，拖动期间几何不变：按下时量一次各刻度中心，移动时只做比较，
+  // 避免每个 pointermove 对全部刻度调用 getBoundingClientRect。
+  const drag = useRef<{
+    start: string
+    current: string
+    moved: boolean
+    centers: { month: string; y: number }[]
+  } | null>(null)
   const [preview, setPreview] = useState('')
   if (months.length < 2) return null
   const title = (month: string) => `${month.slice(0, 4)}年${Number(month.slice(5))}月`
@@ -33,14 +39,19 @@ export function Archive({
         ))}
       </nav>
       <nav
-        ref={ref}
         className="archive-rail"
         aria-label="拖动跳转月份"
         style={{ touchAction: 'none' }}
         onPointerDown={(event) => {
           const month = (event.target as HTMLElement).closest<HTMLElement>('[data-month]')?.dataset.month
           if (!month) return
-          drag.current = { start: month, current: month, moved: false }
+          const centers = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-month]')].map(
+            (node) => {
+              const rect = node.getBoundingClientRect()
+              return { month: node.dataset.month || '', y: rect.top + rect.height / 2 }
+            },
+          )
+          drag.current = { start: month, current: month, moved: false, centers }
           setPreview(month)
           try {
             event.currentTarget.setPointerCapture(event.pointerId)
@@ -49,17 +60,14 @@ export function Archive({
           }
         }}
         onPointerMove={(event) => {
-          if (!drag.current || !ref.current) return
-          const buttons = [...ref.current.querySelectorAll<HTMLElement>('[data-month]')]
-          const nearest = buttons.reduce(
-            (best, node) =>
-              Math.abs(node.getBoundingClientRect().top + node.offsetHeight / 2 - event.clientY) <
-              Math.abs(best.getBoundingClientRect().top + best.offsetHeight / 2 - event.clientY)
-                ? node
-                : best,
-            buttons[0],
+          if (!drag.current) return
+          const { centers } = drag.current
+          const nearest = centers.reduce(
+            (best, center) =>
+              Math.abs(center.y - event.clientY) < Math.abs(best.y - event.clientY) ? center : best,
+            centers[0],
           )
-          const month = nearest?.dataset.month
+          const month = nearest?.month
           if (month) {
             drag.current.current = month
             drag.current.moved ||= month !== drag.current.start

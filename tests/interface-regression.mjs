@@ -175,7 +175,9 @@ function morphPanel() {
   handle.setPointerCapture = () => {}
   handle.releasePointerCapture = () => {}
   const dialogRect = { left: 20, top: 199, width: 350, height: 446 }
-  const dialog = { offsetHeight: 446, style: {}, getBoundingClientRect: () => dialogRect }
+  // 面板直接子节点:内容透明度与位移直接写在它们身上,不经过可继承 CSS 变量。
+  const content = { style: {} }
+  const dialog = { offsetHeight: 446, style: {}, children: [content], getBoundingClientRect: () => dialogRect }
   const overlayStyles = new Map()
   const overlayClasses = new Set()
   const appended = []
@@ -194,7 +196,9 @@ function morphPanel() {
     className: '',
     style: { setProperty: (key, value) => morphStyles.set(key, value) },
     setAttribute: () => {},
+    remove: () => {},
   }
+  const scrim = { className: '', style: {}, setAttribute: () => {}, remove: () => {} }
   const originRect = { left: 180, top: 772, width: 96, height: 50 }
   const originClasses = new Set()
   const origin = {
@@ -206,14 +210,18 @@ function morphPanel() {
       contains: (name) => originClasses.has(name),
     },
   }
-  globalThis.document = { createElement: () => morph }
+  const created = [morph, scrim]
+  globalThis.document = { createElement: () => created.shift() }
   globalThis.getComputedStyle = (node) => node === origin
     ? { backgroundColor: 'rgb(184, 73, 107)' }
     : { borderTopLeftRadius: '22px', borderTopRightRadius: '22px', borderBottomRightRadius: '0px', borderBottomLeftRadius: '0px' }
   let closed = false
   const motion = attachSheetMotion(dialog, overlay, handle, () => { closed = true; motion.dispose() }, { origin })
   return {
-    motion, dialog, rect: dialogRect, morph, morphStyles, overlayStyles, overlayClasses, appended,
+    motion, dialog, rect: dialogRect, morph, scrim, content, morphStyles, overlayStyles, overlayClasses, appended,
+    // 变形层位置写在 transform 上(合成器位移),这里还原成相对遮罩层的 left/top。
+    left: () => /translate3d\(([^,]+),/.exec(morph.style.transform || '')?.[1],
+    top: () => /translate3d\([^,]+, ([^,]+),/.exec(morph.style.transform || '')?.[1],
     send(type, y) {
       const event = Object.assign(new Event(type), { clientY: y, pointerId: 1, isPrimary: true, button: 0 })
       Object.defineProperty(event, 'timeStamp', { value: time })
@@ -392,9 +400,9 @@ try {
     assert.equal(first.morph.style.display, 'none', '取消后表面回到展开态')
     first.motion.close()
     advance(3)
-    const position = first.morph.style.top
+    const position = first.top()
     first.send('pointerdown', 400)
-    assert.equal(first.morph.style.top, position, '抓住关闭中的面板时不跳动')
+    assert.equal(first.top(), position, '抓住关闭中的面板时不跳动')
     time += 30
     first.send('pointermove', 250)
     first.send('pointerup', 250)
@@ -409,20 +417,24 @@ try {
   const morphing = morphPanel()
   try {
     assert.equal(morphing.appended[0], morphing.morph, '变形层挂在遮罩层里')
+    assert.equal(morphing.appended[1], morphing.scrim, '遮罩独立成层')
+    assert.equal(morphing.overlayClasses.has('has-scrim'), true, '遮罩本体让出底色')
     assert.equal(morphing.overlayClasses.has('morph'), true, '起点由变形层接管表面')
-    assert.equal(morphing.morph.style.left, '180px')
-    assert.equal(morphing.morph.style.top, '772px')
+    assert.equal(morphing.left(), '180px')
+    assert.equal(morphing.top(), '772px')
     assert.equal(morphing.morph.style.width, '96px')
     assert.equal(morphing.morph.style.height, '50px')
     assert.equal(morphing.morph.style.borderRadius, '25px 25px 25px 25px', '起点四角收成胶囊')
-    assert.equal(morphing.overlayStyles.get('--morph-content'), '0', '起点不显示面板内容')
+    assert.equal(morphing.content.style.opacity, '0', '起点不显示面板内容')
+    assert.equal(morphing.scrim.style.opacity, '0', '起点遮罩完全透明')
+    assert.equal(morphing.overlayStyles.size, 0, '不在遮罩上逐帧写可继承 CSS 变量')
     assert.equal(morphing.pillHidden(), true, '变形期间触发元素由变形层顶替')
     assert.equal(morphing.morphStyles.get('--morph-glass-opacity'), '0', '起点还是触发元素的实色,不是玻璃')
     assert.equal(morphing.fillAlpha(), 1)
     advance(4)
     assert.equal(morphing.morph.style.display, '', '展开过程中变形层可见')
     assert.ok(parseFloat(morphing.morph.style.width) > 96, '展开过程中尺寸向面板靠拢')
-    assert.ok(parseFloat(morphing.morph.style.top) < 772, '展开过程中向面板位置移动')
+    assert.ok(parseFloat(morphing.top()) < 772, '展开过程中向面板位置移动')
     assert.equal(morphing.pillHidden(), true, '展开过程中触发元素仍然被顶替')
     assert.ok(Number(morphing.morphStyles.get('--morph-glass-opacity')) > 0, '滑行期间是液态玻璃')
     assert.equal(morphing.morphStyles.get('--morph-paper'), '0', '滑行期间还没凝成纸面')
@@ -431,18 +443,21 @@ try {
     assert.equal(morphing.pillHidden(), false, '落地后交还触发元素')
     assert.equal(morphing.overlayClasses.has('morph'), false, '静止后表面还给面板本体')
     assert.equal(morphing.morph.style.display, 'none', '静止后变形层收起来')
+    assert.equal(morphing.content.style.opacity, '', '静止后清除内容的内联透明度')
+    assert.equal(morphing.content.style.translate, '', '静止后清除内容的内联位移')
+    assert.equal(morphing.scrim.style.opacity, '1', '静止后遮罩完全显示')
     assert.equal(morphing.morphStyles.get('--morph-paper'), '1', '最后一段才凝成纸面')
     assert.equal(morphing.morphStyles.get('--morph-glass-opacity'), '0', '纸面凝出后玻璃退场')
     morphing.motion.close()
     advance(4)
     assert.equal(morphing.overlayClasses.has('morph'), true, '关闭时重新接管表面')
-    assert.ok(parseFloat(morphing.morph.style.top) > 300, '关闭途中向触发元素收回')
+    assert.ok(parseFloat(morphing.top()) > 300, '关闭途中向触发元素收回')
     assert.ok(Number(morphing.morphStyles.get('--morph-glass-opacity')) > 0, '缩回去同样是液态玻璃')
     assert.equal(morphing.pillHidden(), true)
     advance(90)
     assert.equal(morphing.closed, true, '收回原位后收尾')
-    assert.equal(morphing.morph.style.left, '180px')
-    assert.equal(morphing.morph.style.top, '772px', '最终落到触发元素原位')
+    assert.equal(morphing.left(), '180px')
+    assert.equal(morphing.top(), '772px', '最终落到触发元素原位')
     assert.equal(morphing.morph.style.borderRadius, '25px 25px 25px 25px')
     assert.equal(morphing.morphStyles.get('--morph-glass-opacity'), '0', '回到实色胶囊')
     assert.equal(morphing.fillAlpha(), 1)
@@ -455,12 +470,12 @@ try {
   const widePanel = morphPanel()
   try {
     assert.equal(widePanel.overlayClasses.has('morph'), true, '桌面端同样从触发元素长出来')
-    assert.equal(widePanel.morph.style.left, '180px')
+    assert.equal(widePanel.left(), '180px')
     assert.equal(widePanel.morph.style.width, '96px')
     widePanel.motion.close()
     advance(90)
     assert.equal(widePanel.closed, true, '桌面端也能收回触发元素')
-    assert.equal(widePanel.morph.style.top, '772px')
+    assert.equal(widePanel.top(), '772px')
   } finally {
     widePanel.restore()
   }
@@ -484,7 +499,7 @@ try {
     assert.equal(resized.morph.style.display, '', '收起途中重排仍看得见变形层')
     advance(90)
     assert.equal(resized.closed, true, '重排后照常收回触发元素')
-    assert.equal(resized.morph.style.top, '772px')
+    assert.equal(resized.top(), '772px')
   } finally {
     resized.restore()
   }
@@ -493,12 +508,12 @@ try {
   const grown = morphPanel()
   try {
     advance(1)
-    const startTop = parseFloat(grown.morph.style.top)
+    const startTop = parseFloat(grown.top())
     grown.dialog.offsetHeight = 740
     grown.rect.height = 740
     fakeWindow.dispatchEvent(new Event('resize'))
     advance(2)
-    assert.ok(parseFloat(grown.morph.style.top) <= startTop + .001, '面板变高时入场进度不倒退')
+    assert.ok(parseFloat(grown.top()) <= startTop + .001, '面板变高时入场进度不倒退')
     advance(88)
     assert.equal(grown.morph.style.display, 'none', '按新几何照常落地')
     assert.ok(Math.abs(parseFloat(grown.morph.style.height) - 740) < 2, '终点矩形就是撑开后的面板')

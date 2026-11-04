@@ -166,6 +166,9 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
     }
   }
   const morph = originNode ? document.createElement('div') : null
+  // 遮罩独立成一层，进度只改它的 opacity（可走合成器）；在带 backdrop-filter 的全屏
+  // 遮罩本体上逐帧改 background-color 会让整屏重新栅格化。
+  const scrim = originNode ? document.createElement('div') : null
   const base = { left: 0, top: 0 }
   let restRect = null
   let originRect = null
@@ -182,6 +185,10 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
     // 先收起来:减少动态时不会有人把它摆出来,留在原地会是个没尺寸的色块。
     morph.style.display = 'none'
     overlay.appendChild(morph)
+    scrim.className = 'composer-scrim'
+    scrim.setAttribute('aria-hidden', 'true')
+    overlay.appendChild(scrim)
+    overlay.classList.toggle('has-scrim', true)
   }
   // 收起目标位移与进度量程共用一份缓存。面板高度随内容变化时先保留旧量程下的进度，
   // 再更新量程和几何；实时读取新高度会让同一个 position 对应不同进度，画面因此倒退。
@@ -212,21 +219,33 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
       style.borderBottomRightRadius, style.borderBottomLeftRadius,
     ].map(lengthPx)
   }
+  // 内容的透明度与位移直接写在面板的直接子节点上(opacity/translate 不继承)。早期写在遮罩上的
+  // 可继承 CSS 变量会让整个表单子树每帧重算样式。
+  function setContent(opacity, shift) {
+    for (const child of dialog.children || []) {
+      child.style.opacity = opacity
+      child.style.translate = shift
+    }
+  }
   function setMorphActive(active) {
     if (!morph || morphActive === active) return
     morphActive = active
     if (active) measure()
     overlay.classList.toggle('morph', active)
     morph.style.display = active ? '' : 'none'
-    if (!active) originNode.classList.remove('composer-origin-hidden')
+    if (!active) {
+      originNode.classList.remove('composer-origin-hidden')
+      setContent('', '')
+    }
   }
   function renderMorph(progress) {
     if (!restRect || !originRect) return
     const ratio = clamp01(progress)
     // 收到触发元素时四角收成胶囊,展开途中再各自回到面板原本的圆角。
     const pill = Math.min(originRect.width, originRect.height) / 2
-    morph.style.left = `${lerp(restRect.left, originRect.left, ratio)}px`
-    morph.style.top = `${lerp(restRect.top, originRect.top, ratio)}px`
+    // 位置走 translate3d(合成器可直接位移);尺寸仍写 width/height——非等比 scale 会拉花圆角与投影,
+    // 而变形层是无子节点的绝对定位元素,尺寸变化引起的布局只限于它自身。
+    morph.style.transform = `translate3d(${lerp(restRect.left, originRect.left, ratio)}px, ${lerp(restRect.top, originRect.top, ratio)}px, 0)`
     morph.style.width = `${lerp(restRect.width, originRect.width, ratio)}px`
     morph.style.height = `${lerp(restRect.height, originRect.height, ratio)}px`
     morph.style.borderRadius = restRadius.map((radius) => `${lerp(radius, pill, ratio)}px`).join(' ')
@@ -237,9 +256,8 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
     morph.style.setProperty('--morph-glass-opacity', String(glassIn * (1 - paper)))
     morph.style.setProperty('--morph-paper', String(paper))
     if (triggerFill) morph.style.background = `rgba(${triggerFill[0]}, ${triggerFill[1]}, ${triggerFill[2]}, ${(1 - glassIn).toFixed(3)})`
-    overlay.style.setProperty('--morph-content', String(content))
     // 内容比表面晚一步:入场时从下方 12px 升上来,收起/拖动时跟着位移下沉(限幅,免得甩出去)。
-    overlay.style.setProperty('--morph-shift', `${(1 - content) * 12 + Math.min(position * .6, 96)}px`)
+    setContent(String(content), `0 ${(1 - content) * 12 + Math.min(position * .6, 96)}px`)
     originNode.classList.toggle('composer-origin-hidden', ratio > .04)
   }
 
@@ -247,7 +265,7 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
     const progress = clamp01(position / Math.max(1, distance()))
     setMorphActive(progress > .002)
     if (morphActive) renderMorph(progress)
-    overlay.style.backgroundColor = `color-mix(in srgb, var(--scrim) ${(1 - progress) * 100}%, transparent)`
+    scrim.style.opacity = String(1 - progress)
   }
   const spring = createSpringController({
     value: position,
@@ -361,7 +379,13 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
       spring.dispose()
       sizeObserver?.disconnect()
       originNode?.classList.remove('composer-origin-hidden')
-      if (morph) overlay.classList.remove('morph')
+      if (morph) {
+        overlay.classList.remove('morph')
+        overlay.classList.remove('has-scrim')
+        setContent('', '')
+        morph.remove()
+        scrim.remove()
+      }
       window.removeEventListener('resize', resized)
       handle.removeEventListener('pointerdown', down)
       handle.removeEventListener('pointermove', move)

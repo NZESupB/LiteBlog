@@ -142,7 +142,10 @@ export function registerUploads(app) {
       .get(name, c.get('user').id)
     if (!row) return c.json({ ok: true })
     db.prepare('DELETE FROM pending_uploads WHERE filename = ?').run(name)
-    if (!isReferenced(name)) await deleteImage(name, row.storage, row.storage_path || name).catch(() => {})
+    if (!isReferenced(name))
+      await deleteImage(name, row.storage, row.storage_path || name).catch((e) =>
+        console.warn(`删除撤回的上传文件 ${name} 失败: ${e.message}`),
+      )
     return c.json({ ok: true })
   })
 }
@@ -158,6 +161,8 @@ async function cleanupPendingUploads() {
     .all()) {
     db.prepare('DELETE FROM pending_uploads WHERE filename = ?').run(row.filename)
     if (!isReferenced(row.filename))
-      await deleteImage(row.filename, row.storage, row.storage_path || row.filename).catch(() => {})
+      await deleteImage(row.filename, row.storage, row.storage_path || row.filename).catch((e) =>
+        console.warn(`清理过期上传文件 ${row.filename} 失败: ${e.message}`),
+      )
   }
 }
