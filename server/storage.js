@@ -33,9 +33,9 @@ export function reserveMediaName(candidate) {
 
 export function releaseMediaName(name) { reservedNames.delete(name) }
 
-// 仅新上传走日期路径与条件写入；历史读取和显式目录调用不重新计算路径。
-export async function storeNewMedia(filename, backend, time, write) {
-  const originalPath = backend === WEBDAV ? datedMediaPath(filename, time) : filename
+// 仅新上传走分类日期路径与条件写入；历史读取和显式目录调用不重新计算路径。
+export async function storeNewMedia(filename, backend, time, category, write) {
+  const originalPath = datedMediaPath(filename, time, category)
   let storagePath = originalPath
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -92,7 +92,8 @@ export async function putFileFromTemp(filename, tempPath, size, contentType, rel
     }
   }
   syncFile(localPath)
-  syncFile(path.dirname(localPath))
+  // 分类目录可能刚创建：逐级同步到 uploads，崩溃后目录项不丢。
+  for (let dir = path.dirname(localPath); dir.startsWith(UPLOAD_DIR); dir = path.dirname(dir)) syncFile(dir)
   return LOCAL
 }
 
@@ -107,6 +108,15 @@ export async function verifyStoredFile(filename, backend, relativePath, size, ha
     for await (const chunk of createReadStream(target, { signal })) { received += chunk.length; digest.update(chunk) }
     return received === size && digest.digest('hex') === hash
   } catch (error) { if (error.code === 'ENOENT') return false; throw error }
+}
+
+// 只读文件信息，不存在返回 null；大小或时间取不到时为 null。
+export async function statStoredFile(backend, relativePath, signal) {
+  if (backend === WEBDAV) return webdav.statFile(relativePath, signal)
+  try {
+    const info = await stat(path.join(UPLOAD_DIR, relativePath))
+    return info.isFile() ? { size: info.size, modifiedAt: info.mtimeMs } : null
+  } catch (error) { if (error.code === 'ENOENT') return null; throw error }
 }
 
 export async function getImage(filename, backend, relativePath = filename) {

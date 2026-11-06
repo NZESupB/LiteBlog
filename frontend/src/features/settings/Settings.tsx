@@ -7,6 +7,7 @@ import { useAsyncAction } from '../../lib/use-async-action'
 import { useResource } from '../../lib/use-resource'
 import { ApiConfigCard } from './ApiConfigCard'
 import { Backup } from './Backup'
+import { ResidualFiles } from './ResidualFiles'
 import { animateElement, disposeAnimations, motionTiming } from '../../native/ui/motion.js'
 import { SettingsPage } from '../../components/layout/SettingsPage'
 import { Avatar } from '../../components/Avatar'
@@ -180,7 +181,12 @@ export function Settings() {
           <ApiConfigCard path="/api/image-jobs/config" title="AI 配图" />
         </>
       )}
-      {section === 'storage' && <Storage />}
+      {section === 'storage' && (
+        <>
+          <Storage />
+          <ResidualFiles />
+        </>
+      )}
       {section === 'backup' && <Backup />}
     </SettingsPage>
   )
@@ -405,7 +411,7 @@ function Storage() {
           根目录
           <input name="folder" defaultValue={data.webdav.folder} />
         </label>
-        <p className="storage-hint">切换后历史文件仍按原记录读取；新媒体按年/月归档。</p>
+        <p className="storage-hint">切换后历史文件仍按原记录读取；新媒体按类型/年/月归档。</p>
         <div className="settings-actions">
           <button
             type="button"

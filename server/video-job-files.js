@@ -3,8 +3,8 @@ import { randomBytes } from 'node:crypto'
 import { open, rm, stat, truncate, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { TMP_DIR, db } from './db.js'
-import { putFileFromTemp, deleteImage, reserveMediaName, verifyStoredFile } from './storage.js'
-import { mediaDateParts, datedMediaPath, conflictMediaPath } from './media-path.js'
+import { putFileFromTemp, deleteImage, reserveMediaName, statStoredFile, verifyStoredFile } from './storage.js'
+import { MEDIA_CATEGORY, mediaDateParts, datedMediaPath, conflictMediaPath } from './media-path.js'
 import { hashFile, syncFile } from './video-checkpoints.js'
 import { CHUNK_BYTES, assertActive, persistJob, referenced, transaction } from './video-job-state.js'
 
@@ -42,24 +42,51 @@ export function cleanStored(job) {
   job.cleanupPromise = performStoredCleanup(job).finally(() => { job.cleanupPromise = null })
   return job.cleanupPromise
 }
+// 只有确认属于本任务的文件才能删：未被发布引用，待引用登记归本任务；没有登记时内容须与保存意图一致。
+// 返回实际位置，不能确认时返回 null。
+// 没有待引用登记时要读全文件比对哈希。扫描与紧随其后的删除会对同一文件重复确认，
+// 结果按 文件+大小+修改时间 缓存一小时：文件若被替换，大小或时间会变，缓存自然失效。
+const verifiedCache = new Map()
+const VERIFIED_TTL_MS = 60 * 60 * 1000
+async function verifiedIntent(job, intent) {
+  const info = await statStoredFile(job.backend, intent.path, AbortSignal.timeout(15000))
+  if (!info || info.size !== intent.size) return false
+  const key = [job.backend, intent.path, intent.hash, info.size, info.modifiedAt].join('|')
+  const cached = verifiedCache.get(key)
+  if (cached && Date.now() - cached < VERIFIED_TTL_MS) return true
+  const verified = await verifyStoredFile(intent.name, job.backend, intent.path, intent.size, intent.hash, AbortSignal.timeout(120000))
+  if (verified && info.modifiedAt !== null) verifiedCache.set(key, Date.now())
+  return verified
+}
+export async function ownedStoredFile(job, file) {
+  if (referenced(file.filename)) return null
+  const pending = db.prepare('SELECT * FROM pending_uploads WHERE filename = ?').get(file.filename)
+  if (pending && (pending.user_id !== job.userId || (pending.draft_id || null) !== job.draftId)) return null
+  const intent = job.storageIntents?.[file.filename]
+  if (!pending && (!intent || !await verifiedIntent(job, { ...intent, name: intent.name || file.filename }))) return null
+  return { backend: pending?.storage || job.backend, path: file.storagePath || pending?.storage_path || file.filename }
+}
+// 幂等：并发的两次清理只有一次生效，不能用 indexOf(-1) 误删列表末项。
+export function forgetStoredFile(job, file) {
+  const index = job.stored.indexOf(file)
+  if (index < 0) return
+  db.prepare('DELETE FROM pending_uploads WHERE filename = ? AND user_id = ?').run(file.filename, job.userId)
+  for (const variant of Object.values(job.variants || {})) if (variant.filename === file.filename) variant.available = false
+  job.stored.splice(index, 1); persistJob(job)
+}
 async function performStoredCleanup(job) {
   for (const file of [...job.stored]) {
-    if (referenced(file.filename)) continue
-    const pending = db.prepare('SELECT * FROM pending_uploads WHERE filename = ?').get(file.filename)
-    if (pending && (pending.user_id !== job.userId || (pending.draft_id || null) !== job.draftId)) continue
-    const intent = job.storageIntents?.[file.filename]
-    if (!pending && (!intent || !await verifyStoredFile(file.filename, job.backend, intent.path, intent.size, intent.hash, AbortSignal.timeout(120000)))) continue
-    // 单个文件删除失败只影响它自己：记录原因并保留 stored 与 pending 登记供后续重试，
+    const target = await ownedStoredFile(job, file)
+    if (!target) continue
+    // 单个文件删除失败只影响它自己：记录原因并保留 stored 与 pending 登记，由设置页残留清理收尾，
     // 不中断取消、启动恢复与过期清理这些依赖本函数的流程（否则任务会卡在中间态或拖垮队列）。
     try {
-      await deleteImage(file.filename, pending?.storage || job.backend, file.storagePath || pending?.storage_path || file.filename)
+      await deleteImage(file.filename, target.backend, target.path)
     } catch (error) {
       console.warn(`视频任务 ${job.id} 清理文件 ${file.filename} 失败，已保留登记待重试：${error.message}`)
       continue
     }
-    db.prepare('DELETE FROM pending_uploads WHERE filename = ? AND user_id = ?').run(file.filename, job.userId)
-    for (const variant of Object.values(job.variants || {})) if (variant.filename === file.filename) variant.available = false
-    job.stored.splice(job.stored.indexOf(file), 1); persistJob(job)
+    forgetStoredFile(job, file)
   }
 }
 export async function faststart(file) {
@@ -84,7 +111,9 @@ export async function saveOutput(job, name, file, type, hash) {
   job.storageIntents ||= {}
   let intent = job.storageIntents[name]
   if (!intent) {
-    intent = { name, path: job.backend === 'webdav' ? datedMediaPath(name, job.storageTime) : name, size, hash, state: 'planned' }
+    // 保存意图一旦落库就固定路径：升级前已有意图的任务恢复时继续写原位置。
+    const category = type.startsWith('image/') ? MEDIA_CATEGORY.poster : job.livePhoto ? MEDIA_CATEGORY.live : MEDIA_CATEGORY.video
+    intent = { name, path: datedMediaPath(name, job.storageTime, category), size, hash, state: 'planned' }
     job.storageIntents[name] = intent; persistJob(job)
   }
   if (intent.size !== size || intent.hash !== hash) throw new Error('保存产物与持久化意图不一致')

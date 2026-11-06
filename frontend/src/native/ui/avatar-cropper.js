@@ -1,6 +1,6 @@
 import { el, setFormMessage } from '../utils.js'
 import { createDialog } from './dialog.js'
-import { animatePresence } from './motion.js'
+import { animatePresence, motionTiming } from './motion.js'
 
 export function openAvatarCropper(file, onConfirm, onCancel, scope) {
   if (scope && !scope.alive()) return null
@@ -60,7 +60,7 @@ export function openAvatarCropper(file, onConfirm, onCancel, scope) {
     drag = null
     closing = Promise.all([
       animatePresence(overlay, false, { className: 'overlay-presence', hidden: false }),
-      animatePresence(surface, false, { className: 'dialog-presence', duration: 260, hidden: false }),
+      animatePresence(surface, false, { className: 'dialog-presence', duration: motionTiming.dialog, hidden: false }),
     ]).then(() => { if (!closed) modal.dispose() })
     return closing
   }
@@ -107,6 +107,6 @@ export function openAvatarCropper(file, onConfirm, onCancel, scope) {
   scope?.own(disposeOnLeave)
   modal.open({ focus: find('.avatar-crop-close') })
   animatePresence(overlay, true, { className: 'overlay-presence' })
-  animatePresence(surface, true, { className: 'dialog-presence', duration: 260 })
+  animatePresence(surface, true, { className: 'dialog-presence', duration: motionTiming.dialog })
   return { node: overlay, dispose: () => modal.dispose() }
 }

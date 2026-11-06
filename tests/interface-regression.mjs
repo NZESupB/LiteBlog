@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
-import { stepSpring, shouldDismiss, attachSheetMotion, projectMomentum, createSpringController } from '../frontend/src/native/ui/composer-morph.js'
-import { animatePresence, animateElement, disposeAnimations, motionTiming, motionEasing } from '../frontend/src/native/ui/motion.js'
+import { stepSpring, shouldDismiss, attachSheetMotion, projectMomentum, createSpringController, morphMaterial } from '../frontend/src/native/ui/composer-morph.js'
+import { animatePresence, animateElement, disposeAnimations, motionTiming, motionEasing, flipSiblings, installPressMotion } from '../frontend/src/native/ui/motion.js'
 import { enterSettingsView, settingsTransition } from '../frontend/src/native/ui/settings-motion.js'
 import { createViewScope } from '../frontend/src/native/views/scope.js'
 
@@ -65,6 +65,11 @@ assert.doesNotMatch(css, /@keyframes pop/)
 assert.match(css, /\.composer-morph\s*\{/)
 assert.match(css, /\.composer-overlay\.morph\s*>\s*\.composer-dialog/)
 assert.match(css, /\.composer-origin-hidden\s*\{/)
+// 大投影不跟变形层改尺寸重绘:变形层伪元素不带投影,投影单独钉在静止几何上只改 opacity
+assert.doesNotMatch(css, /\.composer-morph::before \{[^}]*box-shadow/)
+assert.match(css, /\.composer-morph::after \{[^}]*box-shadow: var\(--glass-rim\);/)
+assert.match(css, /\.composer-morph-shadow \{[^}]*box-shadow: var\(--shadow-pop\);[^}]*will-change: opacity;/)
+assert.doesNotMatch(css, /--press-scale/)
 assert.match(css, /\.comment-reply-state\[hidden\] \{ display: none; \}/)
 assert.match(css, /\.comment-form\[hidden\] \{ display: none; \}/)
 assert.match(css, /\.comment-form\.keyboard-open \{ margin-bottom: var\(--comment-keyboard-space/)
@@ -189,6 +194,7 @@ function morphPanel() {
       contains: (name) => overlayClasses.has(name),
     },
     appendChild: (node) => appended.push(node),
+    insertBefore: (node, before) => appended.splice(appended.indexOf(before), 0, node),
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }),
   }
   const morphStyles = new Map()
@@ -199,6 +205,7 @@ function morphPanel() {
     remove: () => {},
   }
   const scrim = { className: '', style: {}, setAttribute: () => {}, remove: () => {} }
+  const shadow = { className: '', style: {}, setAttribute: () => {}, remove: () => {} }
   const originRect = { left: 180, top: 772, width: 96, height: 50 }
   const originClasses = new Set()
   const origin = {
@@ -210,7 +217,7 @@ function morphPanel() {
       contains: (name) => originClasses.has(name),
     },
   }
-  const created = [morph, scrim]
+  const created = [morph, scrim, shadow]
   globalThis.document = { createElement: () => created.shift() }
   globalThis.getComputedStyle = (node) => node === origin
     ? { backgroundColor: 'rgb(184, 73, 107)' }
@@ -218,7 +225,7 @@ function morphPanel() {
   let closed = false
   const motion = attachSheetMotion(dialog, overlay, handle, () => { closed = true; motion.dispose() }, { origin })
   return {
-    motion, dialog, rect: dialogRect, morph, scrim, content, morphStyles, overlayStyles, overlayClasses, appended,
+    motion, dialog, rect: dialogRect, morph, scrim, shadow, content, morphStyles, overlayStyles, overlayClasses, appended,
     // 变形层位置写在 transform 上(合成器位移),这里还原成相对遮罩层的 left/top。
     left: () => /translate3d\(([^,]+),/.exec(morph.style.transform || '')?.[1],
     top: () => /translate3d\([^,]+, ([^,]+),/.exec(morph.style.transform || '')?.[1],
@@ -233,6 +240,7 @@ function morphPanel() {
     },
     get closed() { return closed },
     pillHidden: () => originClasses.has('composer-origin-hidden'),
+    shadowOpacity: () => Number(shadow.style.opacity || 0),
     restore() {
       globalThis.document = previousDocument
       globalThis.getComputedStyle = previousComputedStyle
@@ -375,6 +383,78 @@ try {
   advance(30)
   assert.deepEqual(await appearance.finished, { status: 'finished' }, '按压不取消同节点的入场')
   assert.deepEqual(await press.finished, { status: 'finished' })
+  // FLIP:邻居从变化前的位置滑回(原生 WAAPI,fill: none,结束后不留内联样式);中途再变化先取消旧动画
+  const flipNode = (lefts) => {
+    let index = 0
+    const calls = []
+    const node = {
+      style: {},
+      calls,
+      getBoundingClientRect: () => ({ left: lefts[Math.min(index, lefts.length - 1)] }),
+      getAnimations: () => calls.filter((call) => !call.cancelled).map((call) => call.animation),
+      animate(keyframes, options) {
+        const call = { keyframes, options, cancelled: false }
+        call.animation = { id: '', cancel: () => { call.cancelled = true } }
+        calls.push(call)
+        return call.animation
+      },
+    }
+    node.next = () => { index++ }
+    return node
+  }
+  const neighbour = flipNode([100, 10, 10, 40])
+  flipSiblings([neighbour], () => neighbour.next(), { duration: 50 })
+  assert.deepEqual(neighbour.calls[0].keyframes, { transform: ['translateX(90px)', 'translateX(0px)'] }, '从变化前的位置起步')
+  assert.equal(neighbour.calls[0].options.fill, 'none', '结束后不保留 transform,不给 fixed 后代留包含块')
+  assert.equal(neighbour.calls[0].animation.id, 'flip')
+  flipSiblings([neighbour], () => neighbour.next(), { duration: 50 })
+  assert.equal(neighbour.calls[0].cancelled, true, '再次变化先取消正在进行的滑动')
+  const still = flipNode([40, 40])
+  flipSiblings([still], () => still.next(), { duration: 50 })
+  assert.equal(still.calls.length, 0, '位置不变时不起动画')
+  reduced = true
+  const instant = flipNode([100, 10])
+  flipSiblings([instant], () => instant.next(), { duration: 50 })
+  assert.equal(instant.calls.length, 0, '减少动态时直接到位')
+  reduced = false
+
+  // 按压:原生 WAAPI 驱动独立 scale;打断时从当前渲染值接着走,松开不保留 fill
+  const pressRoot = new EventTarget()
+  const pressCalls = []
+  let renderedScale = 'none'
+  const pressed = {
+    disabled: false,
+    isConnected: true,
+    closest: (selector) => (selector === '[inert]' ? null : pressed),
+    getAnimations: () => pressCalls.filter((call) => !call.cancelled).map((call) => call.animation),
+    animate(keyframes, options) {
+      const call = { keyframes, options, cancelled: false }
+      call.animation = { id: '', cancel: () => { call.cancelled = true } }
+      pressCalls.push(call)
+      return call.animation
+    },
+  }
+  const previousComputed = globalThis.getComputedStyle
+  globalThis.getComputedStyle = () => ({ scale: renderedScale })
+  try {
+    installPressMotion(pressRoot)
+    const down = Object.assign(new Event('pointerdown'), { button: 0, isPrimary: true })
+    Object.defineProperty(down, 'target', { value: { closest: () => pressed } })
+    pressRoot.dispatchEvent(down)
+    assert.deepEqual(pressCalls[0].keyframes, { scale: ['1', '0.97'] }, '首次按压从 1 起步')
+    assert.equal(pressCalls[0].options.duration, motionTiming.press)
+    assert.equal(pressCalls[0].options.fill, 'forwards', '按住期间保持缩小')
+    renderedScale = '0.985'
+    pressRoot.dispatchEvent(new Event('pointerup'))
+    assert.equal(pressCalls[0].cancelled, true, '松开先结束按下动画')
+    assert.deepEqual(pressCalls[1].keyframes, { scale: ['0.985', '1'] }, '松开从当前渲染值接着走,不跳变')
+    assert.equal(pressCalls[1].options.fill, 'none', '回弹结束不残留 scale')
+  } finally { globalThis.getComputedStyle = previousComputed }
+
+  assert.deepEqual(morphMaterial(1), { glassOpacity: 0, paper: 0, content: 0, fillAlpha: 1 }, '起点是触发元素实色')
+  assert.deepEqual(morphMaterial(0), { glassOpacity: 0, paper: 1, content: 1, fillAlpha: 0 }, '终点是实心纸面与完整内容')
+  assert.ok(morphMaterial(.5).glassOpacity > .9 && morphMaterial(.5).paper === 0, '中段是液态玻璃')
+
   const runtime = animateElement(presenceNode(), { opacity: 1 })
   reduced = true
   reducedMedia.dispatchEvent(new Event('change'))
@@ -413,11 +493,30 @@ try {
     assert.equal(first.closed, true)
   } finally { first.restore() }
 
+  // 松手必须从拖到的位置接着走:弹簧内部位置要与手势同步,否则画面先跳回按下时的位置
+  const dragged = morphPanel()
+  try {
+    advance(90)
+    dragged.send('pointerdown', 200)
+    time += 200
+    dragged.send('pointermove', 240)
+    const heldTop = parseFloat(dragged.top())
+    time += 200
+    dragged.send('pointermove', 240)
+    dragged.send('pointerup', 240)
+    advance(1)
+    assert.equal(dragged.morph.style.display, '', '松手后第一帧变形层仍可见')
+    assert.ok(Math.abs(parseFloat(dragged.top()) - heldTop) < 30, `松手不跳变:${heldTop} -> ${dragged.top()}`)
+  } finally { dragged.restore() }
+
   // 容器变形:移动端面板从触发元素长出来,关闭时收回同一处
   const morphing = morphPanel()
   try {
-    assert.equal(morphing.appended[0], morphing.morph, '变形层挂在遮罩层里')
-    assert.equal(morphing.appended[1], morphing.scrim, '遮罩独立成层')
+    assert.deepEqual(morphing.appended, [morphing.shadow, morphing.morph, morphing.scrim], '投影层垫在变形层下面,遮罩独立成层')
+    assert.equal(morphing.shadow.style.transform, 'translate3d(20px, 199px, 0)', '投影钉在面板静止位置')
+    assert.equal(morphing.shadow.style.width, '350px')
+    assert.equal(morphing.shadow.style.height, '446px')
+    assert.equal(morphing.shadow.style.borderRadius, '22px 22px 0px 0px', '投影圆角跟面板静止圆角一致')
     assert.equal(morphing.overlayClasses.has('has-scrim'), true, '遮罩本体让出底色')
     assert.equal(morphing.overlayClasses.has('morph'), true, '起点由变形层接管表面')
     assert.equal(morphing.left(), '180px')
@@ -438,7 +537,14 @@ try {
     assert.equal(morphing.pillHidden(), true, '展开过程中触发元素仍然被顶替')
     assert.ok(Number(morphing.morphStyles.get('--morph-glass-opacity')) > 0, '滑行期间是液态玻璃')
     assert.equal(morphing.morphStyles.get('--morph-paper'), '0', '滑行期间还没凝成纸面')
+    assert.equal(morphing.shadowOpacity(), 0, '滑行途中不显示大投影')
+    const shadowGeometry = morphing.shadow.style.transform + morphing.shadow.style.width + morphing.shadow.style.height
     assert.ok(morphing.fillAlpha() < 1, '玻璃阶段触发元素的实色要让位')
+    let landed = false
+    for (let i = 0; i < 90 && !landed; i++) { advance(1); landed = morphing.shadowOpacity() > 0 && morphing.morph.style.display === '' }
+    assert.ok(landed, '纸面凝出的最后一段投影淡入')
+    assert.equal(morphing.shadowOpacity(), Number(morphing.morphStyles.get('--morph-paper')), '投影与纸面同步凝出')
+    assert.equal(morphing.shadow.style.transform + morphing.shadow.style.width + morphing.shadow.style.height, shadowGeometry, '投影几何逐帧不变')
     advance(90)
     assert.equal(morphing.pillHidden(), false, '落地后交还触发元素')
     assert.equal(morphing.overlayClasses.has('morph'), false, '静止后表面还给面板本体')
@@ -447,6 +553,7 @@ try {
     assert.equal(morphing.content.style.translate, '', '静止后清除内容的内联位移')
     assert.equal(morphing.scrim.style.opacity, '1', '静止后遮罩完全显示')
     assert.equal(morphing.morphStyles.get('--morph-paper'), '1', '最后一段才凝成纸面')
+    assert.equal(morphing.shadow.style.display, 'none', '交还面板后投影层随变形层收起')
     assert.equal(morphing.morphStyles.get('--morph-glass-opacity'), '0', '纸面凝出后玻璃退场')
     morphing.motion.close()
     advance(4)

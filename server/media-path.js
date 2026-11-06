@@ -16,9 +16,14 @@ export function mediaDateParts(time) {
   return Object.fromEntries(dateFormat.formatToParts(new Date(uploadTime(time))).map((part) => [part.type, part.value]))
 }
 
-export function datedMediaPath(filename, time) {
+// 新媒体的分类目录，本地与 WebDAV 同一规则。类别名不用 images：WebDAV 默认根目录就叫 images。
+// AI 配图（ai-generated/）与头像（avatars/）有各自的固定目录，不走这里。
+export const MEDIA_CATEGORY = Object.freeze({ photo: 'photos', video: 'videos', live: 'live', poster: 'posters' })
+
+export function datedMediaPath(filename, time, category) {
+  if (!Object.values(MEDIA_CATEGORY).includes(category)) throw new Error(`未知的媒体类别：${category}`)
   const p = mediaDateParts(time)
-  return `${p.year.padStart(4, '0')}/${p.month}/${filename}`
+  return `${category}/${p.year.padStart(4, '0')}/${p.month}/${filename}`
 }
 
 export function conflictMediaPath(relativePath) {

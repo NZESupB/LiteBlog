@@ -8,7 +8,7 @@ import { Readable, Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { TMP_DIR, db, setSetting } from './db.js'
 import { requireAuth } from './auth.js'
-import { activeBackend, verifyStoredFile } from './storage.js'
+import { activeBackend, deleteImage, statStoredFile, verifyStoredFile } from './storage.js'
 import { uploadTime } from './media-path.js'
 import { enterOperation, isMaintenance } from './maintenance.js'
 import { VIDEO_PROFILES, MAX_FRAME_RATE } from './video-profile.js'
@@ -17,7 +17,7 @@ import { syncFile } from './video-checkpoints.js'
 import { videoReferenced, originalReady, promotePublishedVideo } from './video-publication.js'
 import { MiB, CHUNK_BYTES, RETENTION_MS, ACTIVE, TYPES, MAX_BYTES, MAX_JOBS, settings, fail, transaction, referenced, draftActive, assertActive,
   selectionReady, view, persistJob, applySelection, validateIdentity } from './video-job-state.js'
-import { verifySource, cleanTemp, cleanStored } from './video-job-files.js'
+import { verifySource, cleanTemp, cleanStored, ownedStoredFile, forgetStoredFile } from './video-job-files.js'
 import { processJob } from './video-job-pipeline.js'
 
 // 任务注册表、启动恢复、创建/接收/完成/取消/过期清理、队列与路由；模块级可变状态只在这里。
@@ -168,7 +168,9 @@ async function cleanup() {
       if (job.status !== 'done' && job.status !== 'cancelled') await cancel(job)
       if (!ACTIVE.has(job.status)) jobs.delete(id)
     }
+    // 已取消任务只要还有未删掉的文件就保留记录：它是残留清理按任务匹配的依据。
     db.prepare(`DELETE FROM video_jobs WHERE updated_at < ? AND status NOT IN ('receiving', 'queued', 'compressing', 'saving', 'comparing')
+      AND (status <> 'cancelled' OR COALESCE(json_array_length(snapshot, '$.stored'), 0) = 0)
       AND NOT EXISTS (SELECT 1 FROM images, json_each(json_array(json_extract(video_jobs.snapshot, '$.filename'),
         json_extract(video_jobs.snapshot, '$.variants.original.filename'), json_extract(video_jobs.snapshot, '$.variants.compressed.filename'))) AS media
         WHERE images.filename = media.value OR images.motion_filename = media.value OR images.poster_filename = media.value)
@@ -376,6 +378,49 @@ videoJobsApp.delete('/:id', async (c) => {
   if (!job) throw fail('上传任务不存在或已过期', 404)
   await cancel(job); return c.json({ ok: true })
 })
+// 已取消任务遗留的文件：归属规则与取消时的清理相同。单个任务查不了时报告原因，不影响其他任务。
+// 残留扫描与删除共用同一个任务对象：放进注册表，避免两个请求各自恢复快照后互相覆盖；
+// 取消流程的清理仍在进行时跳过该任务。
+function cancelledJob(row) {
+  let job = jobs.get(row.id)
+  if (!job) { job = restoreJob(row); jobs.set(job.id, job) }
+  return job.cleanupPromise ? null : job
+}
+export async function cancelledVideoFiles(onError) {
+  await tools
+  const files = []
+  for (const row of db.prepare("SELECT * FROM video_jobs WHERE status = 'cancelled' ORDER BY created_at").all()) {
+    const job = cancelledJob(row)
+    if (!job) continue
+    for (const file of [...job.stored]) {
+      try {
+        const target = await ownedStoredFile(job, file)
+        if (!target) continue
+        // 归本任务却已不在存储里：登记没有意义了，忘掉它，任务记录才能被过期清理回收。
+        if (!(await statStoredFile(target.backend, target.path, AbortSignal.timeout(15000)))) forgetStoredFile(job, file)
+        else files.push({ jobId: job.id, userId: job.userId, filename: file.filename, ...target })
+      } catch (error) { onError(job, file, error) }
+    }
+  }
+  return files
+}
+// 删除只在一个请求内串行：同一任务的并发删除排队，后一个会看到已更新的 stored。
+const removals = new Map()
+export function removeCancelledVideoFile(jobId, filename) {
+  const previous = removals.get(jobId) || Promise.resolve()
+  const next = previous.catch(() => {}).then(async () => {
+    const row = db.prepare("SELECT * FROM video_jobs WHERE id = ? AND status = 'cancelled'").get(jobId)
+    const job = row && cancelledJob(row)
+    if (!job) throw fail('视频任务状态已改变', 409)
+    const file = job.stored.find((entry) => entry.filename === filename)
+    const target = file && await ownedStoredFile(job, file)
+    if (!target) throw fail('文件已不属于这个已取消的任务', 409)
+    await deleteImage(file.filename, target.backend, target.path)
+    forgetStoredFile(job, file)
+  })
+  removals.set(jobId, next)
+  return next.finally(() => { if (removals.get(jobId) === next) removals.delete(jobId) })
+}
 export function videoJobsBusy() { return running || preparing || [...jobs.values()].some((job) => ACTIVE.has(job.status) || job.busy) }
 export async function stopVideoJobs() {
   stopping = true; clearInterval(cleanupTimer); await tools

@@ -12,7 +12,6 @@ export function settingsTransition(from, to) {
 export function enterSettingsView(node, scope, kind = 'none') {
   if (!scope.alive() || !node.isConnected) return Promise.resolve({ status: 'disposed' })
   const offset = kind === 'push' ? 16 : kind === 'pop' ? -16 : 0
-  node.dataset.motionOwned = 'settings'
   const animation = animateElement(node, { opacity: 1, transform: 'translateX(0px)' }, {
     initial: { opacity: kind === 'none' ? 1 : 0, transform: `translateX(${offset}px)` },
     duration: kind === 'replace' ? motionTiming.content : motionTiming.settings,

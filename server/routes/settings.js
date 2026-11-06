@@ -4,6 +4,7 @@ import { requireAuth } from '../auth.js'
 import { siteConfig, REACTION_EMOJIS } from '../services/site.js'
 import { LOCAL, WEBDAV, activeBackend } from '../storage.js'
 import * as webdav from '../webdav.js'
+import { deleteResiduals, scanResiduals } from '../services/residuals.js'
 
 export function registerSettings(app) {
   app.get('/api/site', (c) =>
@@ -57,6 +58,13 @@ export function registerSettings(app) {
     saveWebdav(await c.req.json().catch(() => ({})))
     const result = await webdav.testConnection()
     return c.json(result, result.ok ? 200 : 400)
+  })
+  storage.get('/residuals', async (c) => c.json(await scanResiduals()))
+  storage.post('/residuals/delete', async (c) => {
+    const ids = (await c.req.json().catch(() => null))?.ids
+    if (!Array.isArray(ids) || !ids.length || ids.length > 1000 || ids.some((id) => typeof id !== 'string'))
+      return c.json({ error: '请选择要删除的文件' }, 400)
+    return c.json(await deleteResiduals(ids))
   })
   app.route('/api/storage', storage)
 }

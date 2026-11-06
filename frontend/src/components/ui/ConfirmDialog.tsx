@@ -9,6 +9,7 @@ interface ConfirmDialogProps {
   description: string
   confirmLabel: string
   cancelLabel: string
+  busyLabel?: string
   onConfirm: () => Promise<void>
   onClose: (confirmed: boolean) => void
 }
@@ -18,6 +19,7 @@ export function ConfirmDialog({
   description,
   confirmLabel,
   cancelLabel,
+  busyLabel = '正在丢弃…',
   onConfirm,
   onClose,
 }: ConfirmDialogProps) {
@@ -120,7 +122,7 @@ export function ConfirmDialog({
             disabled={busy}
             onClick={() => actions.current.confirm()}
           >
-            {busy ? '正在丢弃…' : confirmLabel}
+            {busy ? busyLabel : confirmLabel}
           </button>
         </div>
       </div>

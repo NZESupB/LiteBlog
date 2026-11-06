@@ -9,7 +9,13 @@ import { NotificationToggle } from '../../features/settings/Settings'
 import { Presence } from './Presence'
 import { WriteIcon } from '../WriteIcon'
 import { Avatar } from '../Avatar'
-import { animatePresence, disposeAnimations } from '../../native/ui/motion.js'
+import {
+  animatePresence,
+  cancelFlip,
+  disposeAnimations,
+  flipSiblings,
+  motionTiming,
+} from '../../native/ui/motion.js'
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const { site, compose, notifications, refresh, changed, toast } = useApp()
@@ -24,24 +30,49 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const userId = site.user?.id
   useLayoutEffect(() => {
     const slot = writeSlot.current!
+    // 相邻的导航与用户区在入口出现/消失时用 transform 让位（FLIP），布局只在开始时变一次。
+    const neighbours = [...slot.parentElement!.children].filter((node) => node !== slot) as HTMLElement[]
+    let visible = false
+    const showSlot = (show: boolean) => {
+      if (show === visible) return
+      visible = show
+      if (show) {
+        flipSiblings(
+          neighbours,
+          () =>
+            void animatePresence(slot, true, {
+              className: 'header-write-presence',
+              duration: motionTiming.headerWrite,
+            }),
+          { duration: motionTiming.headerWrite },
+        )
+        return
+      }
+      // 先在原位快速淡出，再把位置让出来，避免入口还没消失就被旁边元素盖住；两段合计与入场接近。
+      void animatePresence(slot, false, {
+        className: 'header-write-presence',
+        duration: motionTiming.headerWrite / 2,
+        hidden: false,
+        onComplete() {
+          if (visible) return
+          flipSiblings(neighbours, () => (slot.hidden = true), { duration: motionTiming.release })
+        },
+      })
+    }
     void animatePresence(slot, false, { className: 'header-write-presence', immediate: true })
     const source = document.getElementById(JOURNAL_WRITE_ANCHOR_ID)
     if (location.pathname !== '/' || !userId || !source) return
     const headerHeight = Math.round(header.current!.getBoundingClientRect().height)
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        void animatePresence(slot, !entry.isIntersecting, {
-          className: 'header-write-presence',
-          duration: 240,
-        })
-      },
-      { rootMargin: `-${headerHeight + 8}px 0px 0px 0px` },
-    )
+    const observer = new IntersectionObserver(([entry]) => showSlot(!entry.isIntersecting), {
+      rootMargin: `-${headerHeight + 8}px 0px 0px 0px`,
+    })
     observer.observe(source)
     return () => {
       observer.disconnect()
+      visible = false
       void animatePresence(slot, false, { className: 'header-write-presence', immediate: true })
       disposeAnimations(slot)
+      cancelFlip(neighbours)
     }
   }, [location.pathname, userId])
   useEffect(() => {

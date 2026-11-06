@@ -118,9 +118,13 @@ export function createSpringController({
   }
   notify()
   return {
+    /** 换目标：从当前位置与速度继续（可选覆盖速度），不跳变。 */
     retarget,
+    /** 停帧：位置原地保留，供手势接管。 */
     stop,
+    /** 硬放置：位置与速度直接设为给定值并静止，用于手势松手后交还弹簧。 */
     set,
+    /** 重排软调整：键盘/旋屏改几何时按新量程改写位置与目标，不重置帧与时间基准。 */
     adjust,
     // 展开与收起可以给不同节奏:换 response 只影响后续帧,当前位移与速度不变。
     setResponse(next) { if (Number(next) > 0) stiffness = Number(next) },
@@ -148,6 +152,30 @@ const lerp = (from, to, ratio) => from + (to - from) * ratio
 function smoothStep(value) { const ratio = clamp01(value); return ratio * ratio * (3 - 2 * ratio) }
 function lengthPx(value) { const number = Number.parseFloat(value); return Number.isFinite(number) ? number : 0 }
 
+// 进度 ratio：0 = 面板完全展开，1 = 收回到触发元素。每段材质在 [完全显现, 开始显现] 区间内淡入，
+// 比开始值更靠近触发元素时为 0、比完全值更靠近面板时为 1。
+const MATERIAL_FADE = Object.freeze({
+  glass: [.6, .95], // 离开触发元素就开始透明成玻璃，滑到 60% 处玻璃完全成形
+  paper: [.04, .2], // 最后 20% 才凝成实心纸面
+  content: [.04, .18], // 面板内容比纸面再晚一点出现
+})
+const fadeIn = ([full, start], ratio) => smoothStep((start - ratio) / (start - full))
+// 触发元素实色 → 透明液态玻璃（滑行时能看见底下内容）→ 最后一段凝成纸面，内容最后淡入。
+export function morphMaterial(ratio) {
+  const glass = fadeIn(MATERIAL_FADE.glass, ratio)
+  const paper = fadeIn(MATERIAL_FADE.paper, ratio)
+  return { glassOpacity: glass * (1 - paper), paper, content: fadeIn(MATERIAL_FADE.content, ratio), fillAlpha: 1 - glass }
+}
+const ORIGIN_HIDDEN_AFTER = .04 // 变形层离开触发元素超过这点就由它顶替触发元素
+const MORPH_ACTIVE_ABOVE = .002 // 低于此进度视为已展开，表面交还面板本体
+const CONTENT_RISE_PX = 12 // 内容入场时从下方升起的距离
+const CONTENT_FOLLOW = .6 // 收起/拖动时内容跟随位移的比例
+const CONTENT_FOLLOW_MAX_PX = 96
+const RUBBER_BAND_PX = 80 // 向上拖过展开位置时的阻力系数
+const rubberBand = (value) => value >= 0 ? value : value * RUBBER_BAND_PX / (RUBBER_BAND_PX + Math.abs(value))
+// 收起量程按面板高度取 30%，夹在 120–320px：太短拖一下就关，太长要拖很远。
+const spanForHeight = (height) => Math.min(320, Math.max(120, height * .3))
+
 export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = null } = {}) {
   const mobile = window.matchMedia('(max-width: 559px)')
   const coarse = window.matchMedia('(pointer: coarse)')
@@ -165,17 +193,20 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
       dispose() { disposeAnimations(dialog) },
     }
   }
-  const morph = originNode ? document.createElement('div') : null
+  const morph = document.createElement('div')
   // 遮罩独立成一层，进度只改它的 opacity（可走合成器）；在带 backdrop-filter 的全屏
   // 遮罩本体上逐帧改 background-color 会让整屏重新栅格化。
-  const scrim = originNode ? document.createElement('div') : null
+  const scrim = document.createElement('div')
+  // 大投影单独一层，钉在面板的静止几何上，只随纸面淡入改 opacity。投影只需栅格化一次；
+  // 若跟着变形层每帧改尺寸，就得每帧重画一块带大模糊半径的阴影。
+  const shadow = document.createElement('div')
   const base = { left: 0, top: 0 }
   let restRect = null
   let originRect = null
   let restRadius = [0, 0, 0, 0]
   let morphActive = false
   let triggerFill = null
-  if (morph) {
+  {
     morph.className = 'composer-morph'
     morph.setAttribute('aria-hidden', 'true')
     // 触发元素自己的底色:起点必须和它一模一样(那一刻它就压在触发元素上)。
@@ -185,6 +216,10 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
     // 先收起来:减少动态时不会有人把它摆出来,留在原地会是个没尺寸的色块。
     morph.style.display = 'none'
     overlay.appendChild(morph)
+    shadow.className = 'composer-morph-shadow'
+    shadow.setAttribute('aria-hidden', 'true')
+    shadow.style.display = 'none'
+    overlay.insertBefore(shadow, morph)
     scrim.className = 'composer-scrim'
     scrim.setAttribute('aria-hidden', 'true')
     overlay.appendChild(scrim)
@@ -192,7 +227,7 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
   }
   // 收起目标位移与进度量程共用一份缓存。面板高度随内容变化时先保留旧量程下的进度，
   // 再更新量程和几何；实时读取新高度会让同一个 position 对应不同进度，画面因此倒退。
-  const spanFor = () => Math.min(320, Math.max(120, dialog.offsetHeight * .3))
+  const spanFor = () => spanForHeight(dialog.offsetHeight)
   let span = spanFor()
   const distance = () => span
   // 宽屏触屏(iPad 横屏等)展开时给材质变化更多时间,避免桌面布局下显得生硬;收起仍保持快速。
@@ -218,6 +253,12 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
       style.borderTopLeftRadius, style.borderTopRightRadius,
       style.borderBottomRightRadius, style.borderBottomLeftRadius,
     ].map(lengthPx)
+    if (restRect) {
+      shadow.style.transform = `translate3d(${restRect.left}px, ${restRect.top}px, 0)`
+      shadow.style.width = `${restRect.width}px`
+      shadow.style.height = `${restRect.height}px`
+      shadow.style.borderRadius = restRadius.map((radius) => `${radius}px`).join(' ')
+    }
   }
   // 内容的透明度与位移直接写在面板的直接子节点上(opacity/translate 不继承)。早期写在遮罩上的
   // 可继承 CSS 变量会让整个表单子树每帧重算样式。
@@ -228,11 +269,12 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
     }
   }
   function setMorphActive(active) {
-    if (!morph || morphActive === active) return
+    if (morphActive === active) return
     morphActive = active
     if (active) measure()
     overlay.classList.toggle('morph', active)
     morph.style.display = active ? '' : 'none'
+    shadow.style.display = morph.style.display
     if (!active) {
       originNode.classList.remove('composer-origin-hidden')
       setContent('', '')
@@ -249,21 +291,21 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
     morph.style.width = `${lerp(restRect.width, originRect.width, ratio)}px`
     morph.style.height = `${lerp(restRect.height, originRect.height, ratio)}px`
     morph.style.borderRadius = restRadius.map((radius) => `${lerp(radius, pill, ratio)}px`).join(' ')
-    // 材质分三段:触发元素的实色 → 透明液态玻璃(滑行时一路能看见底下的内容)→ 最后一段
-    const glassIn = smoothStep((.95 - ratio) / .35)
-    const paper = smoothStep((.2 - ratio) / .16)
-    const content = smoothStep((.18 - ratio) / .14)
-    morph.style.setProperty('--morph-glass-opacity', String(glassIn * (1 - paper)))
-    morph.style.setProperty('--morph-paper', String(paper))
-    if (triggerFill) morph.style.background = `rgba(${triggerFill[0]}, ${triggerFill[1]}, ${triggerFill[2]}, ${(1 - glassIn).toFixed(3)})`
-    // 内容比表面晚一步:入场时从下方 12px 升上来,收起/拖动时跟着位移下沉(限幅,免得甩出去)。
-    setContent(String(content), `0 ${(1 - content) * 12 + Math.min(position * .6, 96)}px`)
-    originNode.classList.toggle('composer-origin-hidden', ratio > .04)
+    const material = morphMaterial(ratio)
+    morph.style.setProperty('--morph-glass-opacity', String(material.glassOpacity))
+    morph.style.setProperty('--morph-paper', String(material.paper))
+    // 投影与纸面同步凝出：滑行途中只有玻璃内描边，纸面成形时投影在静止位置淡入。
+    shadow.style.opacity = String(material.paper)
+    if (triggerFill) morph.style.background = `rgba(${triggerFill[0]}, ${triggerFill[1]}, ${triggerFill[2]}, ${material.fillAlpha.toFixed(3)})`
+    // 内容比表面晚一步:入场时从下方升上来,收起/拖动时跟着位移下沉(限幅,免得甩出去)。
+    const shift = (1 - material.content) * CONTENT_RISE_PX + Math.min(position * CONTENT_FOLLOW, CONTENT_FOLLOW_MAX_PX)
+    setContent(String(material.content), `0 ${shift}px`)
+    originNode.classList.toggle('composer-origin-hidden', ratio > ORIGIN_HIDDEN_AFTER)
   }
 
   function render() {
     const progress = clamp01(position / Math.max(1, distance()))
-    setMorphActive(progress > .002)
+    setMorphActive(progress > MORPH_ACTIVE_ABOVE)
     if (morphActive) renderMorph(progress)
     scrim.style.opacity = String(1 - progress)
   }
@@ -272,7 +314,7 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
     target: 0,
     response: response(false),
     reducedMotion: () => reduced.matches,
-    onUpdate(nextPosition, nextVelocity, nextTarget) {
+    onUpdate(nextPosition, nextVelocity) {
       if (disposed) return
       position = nextPosition
       velocity = nextVelocity
@@ -288,10 +330,10 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
   }
   function close() {
     pointer = null
-    settle(distance())
+    collapseTo(distance())
   }
-  // 收起统一走 settle():先按收起挡位设好 response 再定目标,避免第一帧还用着上一段的节奏。
-  function settle(target, nextVelocity = null) {
+  // 收起统一走 collapseTo():先按收起挡位设好 response 再定目标,避免第一帧还用着上一段的节奏。
+  function collapseTo(target, nextVelocity = null) {
     spring.setResponse(response(true))
     animate(target, nextVelocity)
   }
@@ -317,7 +359,7 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
     pointer.moved ||= Math.abs(delta) > 8
     const next = pointer.position + delta
     // 向上到边界后逐渐增加阻力，抓取位置始终相对当前画面。
-    position = next >= 0 ? next : next * 80 / (80 + Math.abs(next))
+    position = rubberBand(next)
     sample(event)
     render()
   }
@@ -326,6 +368,8 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
     if (event.type !== 'pointerup') {
       pointer = null
       velocity = 0
+      // 拖动只改了本地 position;先把弹簧放到手指松开的位置,再接着回弹,否则第一帧跳回按下处。
+      spring.set(position, 0)
       animate(0)
       return
     }
@@ -335,7 +379,8 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
     velocity = elapsed > 0 ? Math.max(-3000, Math.min(3000, (event.clientY - samples[0].y) / elapsed * 1000)) : 0
     pointer = null
     try { handle.releasePointerCapture(event.pointerId) } catch {}
-    if (!moved || shouldDismiss(position, velocity, dialog.offsetHeight)) settle(distance(), velocity)
+    spring.set(position, velocity)
+    if (!moved || shouldDismiss(position, velocity, dialog.offsetHeight)) collapseTo(distance(), velocity)
     else animate(0, velocity)
   }
   // 键盘弹出/收起、旋屏都会改面板与触发元素的几何。这里只重新量一遍再把动画接回去:
@@ -378,14 +423,13 @@ export function attachSheetMotion(dialog, overlay, handle, onClose, { origin = n
       resizedFrame = 0
       spring.dispose()
       sizeObserver?.disconnect()
-      originNode?.classList.remove('composer-origin-hidden')
-      if (morph) {
-        overlay.classList.remove('morph')
-        overlay.classList.remove('has-scrim')
-        setContent('', '')
-        morph.remove()
-        scrim.remove()
-      }
+      originNode.classList.remove('composer-origin-hidden')
+      overlay.classList.remove('morph')
+      overlay.classList.remove('has-scrim')
+      setContent('', '')
+      morph.remove()
+      scrim.remove()
+      shadow.remove()
       window.removeEventListener('resize', resized)
       handle.removeEventListener('pointerdown', down)
       handle.removeEventListener('pointermove', move)

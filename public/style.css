@@ -29,6 +29,9 @@
   --warning: #8b571a;
   --on-accent: #ffffff;
   --on-danger: #ffffff;
+  /* ---- 动效（与 frontend/src/native/ui/motion.js 的 motionEasing.out / 时长保持一致） ---- */
+  --ease-out: cubic-bezier(.23, 1, .32, 1);
+  --dur-fast: 150ms;
   /* ---- 浮动层材质 ---- */
   --glass-blur: saturate(180%) blur(20px);
   --glass-surface: rgba(255, 250, 251, .72);
@@ -137,9 +140,6 @@ button:focus:not(:focus-visible), a:focus:not(:focus-visible), input:focus:not(:
 .form-error[data-state="success"], .form-message[data-state="success"] { color: var(--success); }
 .form-error[data-state="warning"], .form-message[data-state="warning"] { color: var(--warning); }
 .form-error[data-state="error"], .form-message[data-state="error"] { color: var(--danger); }
-/* --press-scale 由 Motion 逐帧写入;注册为不继承,子树不随之重算样式。 */
-@property --press-scale { syntax: '<number>'; inherits: false; initial-value: 1; }
-[data-press-motion] { scale: var(--press-scale, 1); }
 
 /* Lucide 图标基线:随文字对齐,尺寸由使用场景覆写 */
 .icon { width: 18px; height: 18px; flex-shrink: 0; vertical-align: -0.22em; stroke-width: 1.9; }
@@ -168,13 +168,13 @@ button:focus:not(:focus-visible), a:focus:not(:focus-visible), input:focus:not(:
   box-shadow: inset 0 -1px 0 transparent;
   opacity: 0;
   /* 退出时模糊等材质淡完再撤(离散属性延迟切换),避免最后 0.2s 露出一层不模糊的半透明底 */
-  transition: opacity .2s cubic-bezier(.23, 1, .32, 1), -webkit-backdrop-filter 0s .2s, backdrop-filter 0s .2s;
+  transition: opacity .2s var(--ease-out), -webkit-backdrop-filter 0s .2s, backdrop-filter 0s .2s;
 }
 /* 模糊只在材质可见时挂上:透明层上的 backdrop-filter 仍会每帧采样背景(Safari 尤甚)。 */
 .site-header.is-scrolled::before {
   opacity: 1; box-shadow: inset 0 -1px 0 var(--separator);
   -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
-  transition: opacity .2s cubic-bezier(.23, 1, .32, 1), -webkit-backdrop-filter 0s, backdrop-filter 0s;
+  transition: opacity .2s var(--ease-out), -webkit-backdrop-filter 0s, backdrop-filter 0s;
 }
 .header-inner {
   display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
@@ -366,7 +366,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   border-radius: var(--radius-sm);
   padding: 4px;
   opacity: .75;
-  transition: opacity .15s ease;
+  transition: opacity var(--dur-fast) ease;
 }
 input[type="time"]::-webkit-calendar-picker-indicator:hover,
 input[type="date"]::-webkit-calendar-picker-indicator:hover {
@@ -575,7 +575,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 .comment-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-top: 14px; }
 .comment-form.keyboard-open { margin-bottom: var(--comment-keyboard-space, 0px); }
 .comment-input { flex: 1; min-height: 38px; resize: none; padding: 9px 12px; border-radius: var(--radius-lg); }
-.comment-form .emoji-toggle, .emoji-btn {
+.emoji-btn {
   display: flex; align-items: center; justify-content: center; width: 36px; height: 36px;
   flex-shrink: 0; padding: 0; border: 0; border-radius: 50%; background: var(--fill); color: var(--muted);
 }
@@ -617,7 +617,7 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .comment-form .emoji-toggle:hover, .emoji-btn:hover { background: var(--fill-strong); color: var(--ink); }
+  .emoji-btn:hover { background: var(--fill-strong); color: var(--ink); }
   .emoji-grid button:hover { background: var(--accent-soft); }
 }
 
@@ -746,9 +746,6 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 .account-page, .settings-page { padding-bottom: 20px; }
 .account-page-header, .settings-subpage-header { display: flex; align-items: center; gap: 10px; padding: 26px 0 14px; }
 .account-page-header h1, .settings-subpage-header h1 { margin: 0; font-family: var(--font-display); font-size: var(--fs-title); font-weight: 700; letter-spacing: -0.015em; color: var(--ink); }
-.account-back { display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%; background: var(--fill); color: var(--muted); }
-.account-back:hover { background: var(--fill-strong); color: var(--ink); }
-.account-back .icon { width: 16px; height: 16px; }
 .settings-card {
   padding: 24px 0;
   background: none; border: 0; border-top: var(--hairline) solid var(--separator);
@@ -846,16 +843,23 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 /* 纸面:只在展开的最后一段凝出来(收回去时最先化掉),仍是实心表面 */
 .composer-morph::before {
   content: ''; position: absolute; inset: 0; border-radius: inherit;
-  background: var(--surface); box-shadow: var(--shadow-pop);
+  background: var(--surface);
   opacity: var(--morph-paper, 0);
 }
-/* 液态玻璃:滑行期间的表面。半透明 + 斜掠高光 + 内侧亮边 + 柔和投影,
-   底下的正文一路透过来;底色的深浅走 --morph-glass,进出由 --morph-glass-opacity 驱动。 */
+/* 液态玻璃:滑行期间的表面。半透明 + 斜掠高光 + 内侧亮边,底下的正文一路透过来;
+   底色的深浅走 --morph-glass,进出由 --morph-glass-opacity 驱动。 */
 .composer-morph::after {
   content: ''; position: absolute; inset: 0; border-radius: inherit;
   background: linear-gradient(150deg, var(--morph-sheen), rgba(255, 255, 255, 0) 46%), var(--morph-glass);
-  box-shadow: var(--glass-rim), var(--glass-shadow);
+  box-shadow: var(--glass-rim);
   opacity: var(--morph-glass-opacity, 0);
+}
+/* 大投影不随变形层每帧改尺寸重绘：单独一层钉在面板静止几何上，JS 只改 opacity(= 纸面凝出程度)，
+   栅格化一次后全程走合成器，凝成纸面时与静止面板的 --shadow-pop 无缝衔接。 */
+.composer-morph-shadow {
+  position: absolute; left: 0; top: 0; z-index: 0; pointer-events: none;
+  box-shadow: var(--shadow-pop); opacity: 0;
+  will-change: opacity;
 }
 .composer-overlay.morph > .composer-dialog { z-index: 1; background: transparent; box-shadow: none; }
 /* 内容的 opacity/translate 由 JS 直接写在面板直接子节点上,变形期间才提升合成层。 */

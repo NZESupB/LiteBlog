@@ -7,12 +7,16 @@ export const motionEasing = Object.freeze({
   out: Object.freeze([0.23, 1, 0.32, 1]),
   move: Object.freeze([0.77, 0, 0.175, 1]),
 })
+// 毫秒。CSS 侧对应 --ease-out / --dur-fast（public/style.css :root）。
+// 声明为数值字典：默认参数取自这里，否则类型推断会把参数收窄成某个具体数字。
+/** @type {Readonly<Record<string, number>>} */
 export const motionTiming = Object.freeze({
-  fast: 120, standard: 220, dialog: 260, ease: motionEasing.out,
+  standard: 220, dialog: 260,
   press: 100, release: 160, selection: 180, content: 160,
   imageOpen: 260, imageClose: 220, imageOut: 100, imageIn: 160,
-  backdrop: 180, settings: 220,
+  backdrop: 180, settings: 220, popover: 180, headerWrite: 240,
 })
+const cssEasing = (points) => `cubic-bezier(${points.join(', ')})`
 
 export function prefersReducedMotion() {
   if (!preference && globalThis.window?.matchMedia) {
@@ -32,7 +36,7 @@ function apply(node, values) {
   }
 }
 
-export function animateElement(node, values, { duration = Number(motionTiming.standard), easing = motionEasing.out, initial, immediate = false, onComplete, channel = 'default' } = {}) {
+export function animateElement(node, values, { duration = motionTiming.standard, easing = motionEasing.out, initial, immediate = false, onComplete, channel = 'default' } = {}) {
   const channels = owners.get(node) || new Map()
   channels.get(channel)?.cancel('interrupted')
   if (initial) apply(node, initial)
@@ -86,17 +90,15 @@ const presets = {
   'overlay-presence': { out: { opacity: 0 }, entered: { opacity: 1 } },
   'dialog-presence': { out: { opacity: 0, transform: 'translateY(12px) scale(.98)' }, entered: { opacity: 1, transform: 'translateY(0) scale(1)' } },
   'emoji-panel-presence': { out: { opacity: 0, transform: 'translateY(4px) scale(.98)' }, entered: { opacity: 1, transform: 'translateY(0) scale(1)' } },
-  'header-write-presence': {
-    out: { opacity: 0, transform: 'translateY(-4px) scale(.98)', maxWidth: '0px', marginLeft: '-14px', marginRight: '-14px' },
-    entered: { opacity: 1, transform: 'translateY(0) scale(1)', maxWidth: '150px', marginLeft: '0px', marginRight: '0px' },
-  },
+  // 只动 transform/opacity；相邻元素的让位由 flipSiblings() 用 transform 完成，不逐帧改宽度。
+  'header-write-presence': { out: { opacity: 0, transform: 'translateY(-4px) scale(.98)' }, entered: { opacity: 1, transform: 'translateY(0) scale(1)' } },
 }
 // 表情面板只动内部托盘,不含透明度。
 const emojiTrayPreset = { out: { transform: 'translateY(110%)' }, entered: { transform: 'translateY(0)' } }
 
 export function animatePresence(node, visible, {
-  className = 'panel-presence', duration = Number(motionTiming.standard),
-  remove = false, hidden = true, immediate = false, onComplete, easing = motionEasing.out,
+  className = 'panel-presence', duration = motionTiming.standard,
+  remove = false, hidden = true, immediate = false, onComplete = /** @type {(() => void) | undefined} */ (undefined), easing = motionEasing.out,
 } = {}) {
   if (!node) return Promise.resolve({ status: 'disposed' })
   let state = presences.get(node)
@@ -164,25 +166,54 @@ export function revealElement(node) {
   })
 }
 
-// 独立 scale 属性保留按钮原有定位变换；不把中途的缩放矩阵当作下一次按压的基准。
+// 让一组兄弟节点从变化前的位置滑到变化后的位置（FLIP）：change() 只做一次布局变更，之后每帧只有 transform。
+// 用原生 WAAPI（fill: none）而不是 Motion：Motion 结束时会把终值写回内联样式，残留的 translateX(0)
+// 也会给 fixed 后代（窄屏铃铛下拉）建立包含块。先读当前渲染位置再取消旧动画，中途再调用会从正在显示的位置接着走。
+export const FLIP_ANIMATION_ID = 'flip'
+export function cancelFlip(nodes) {
+  for (const node of nodes) for (const animation of node.getAnimations?.() || []) if (animation.id === FLIP_ANIMATION_ID) animation.cancel()
+}
+export function flipSiblings(nodes, change, { duration = motionTiming.standard, easing = motionEasing.out } = {}) {
+  const before = nodes.map((node) => node.getBoundingClientRect().left)
+  cancelFlip(nodes)
+  change()
+  if (prefersReducedMotion()) return
+  nodes.forEach((node, index) => {
+    const offset = before[index] - node.getBoundingClientRect().left
+    if (Math.abs(offset) < .5 || typeof node.animate !== 'function') return
+    const animation = node.animate({ transform: [`translateX(${offset}px)`, 'translateX(0px)'] }, { duration, easing: cssEasing(easing), fill: 'none' })
+    animation.id = FLIP_ANIMATION_ID
+  })
+}
+
+// 按压缩放用原生 WAAPI 驱动独立的 scale 属性：可交给合成器线程，也不覆盖按钮自身的定位 transform。
+// 中途打断时从当前渲染出的缩放值接着走，不跳变。
+const PRESSED_SCALE = .97
+function pressScaleTo(node, to, duration) {
+  const current = node.getAnimations?.().filter((animation) => animation.id === 'press') || []
+  const from = getComputedStyle(node).scale
+  for (const animation of current) animation.cancel()
+  if (typeof node.animate !== 'function') return
+  const animation = node.animate({ scale: [from === 'none' ? '1' : from, String(to)] }, {
+    duration, easing: cssEasing(motionEasing.out), fill: to === 1 ? 'none' : 'forwards',
+  })
+  animation.id = 'press'
+}
 export function installPressMotion(root = document) {
   let pressed = null
   const release = () => {
     if (!pressed) return
     const node = pressed
     pressed = null
-    if (node.isConnected) animateElement(node, { '--press-scale': 1 }, { duration: motionTiming.release, channel: 'press' })
+    if (node.isConnected) pressScaleTo(node, 1, motionTiming.release)
   }
   root.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 || !event.isPrimary || prefersReducedMotion()) return
     const node = event.target.closest?.('button, a.btn, a.btn-ghost, .mobile-nav a')
     if (!node || node.disabled || node.closest('[inert]')) return
     release()
-    // CSS var() 的回退值不是 Motion 读取自定义属性时的初值。
-    if (!node.style.getPropertyValue('--press-scale')) node.style.setProperty('--press-scale', '1')
-    node.setAttribute('data-press-motion', '')
     pressed = node
-    animateElement(node, { '--press-scale': .97 }, { duration: motionTiming.press, channel: 'press' })
+    pressScaleTo(node, PRESSED_SCALE, motionTiming.press)
   })
   for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) root.addEventListener(name, release)
 }

@@ -17,7 +17,7 @@ export function SettingsPage({
   children: ReactNode
 }) {
   return (
-    <div className={account ? 'account-page' : 'settings-page'} data-motion-owned="true">
+    <div className={account ? 'account-page' : 'settings-page'}>
       <BackLink to={backTo} label={backLabel} />
       <header className="settings-page-heading">
         <h1>{title}</h1>

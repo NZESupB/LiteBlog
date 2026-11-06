@@ -26,7 +26,6 @@ docker-compose.yml.bak
 README.md
 AGENTS.md
 TODO
-visual-design-review.md
 .gitignore
 dist
 playwright-report

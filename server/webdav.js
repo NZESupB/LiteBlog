@@ -138,6 +138,17 @@ export async function verifyFile(relativePath, size, hash, signal) {
   return received === size && digest.digest('hex') === hash
 }
 
+// 残留扫描只需要确认文件还在，HEAD 不下载内容。
+export async function statFile(relativePath, signal) {
+  const res = await fetch(itemUrl(relativePath), { method: 'HEAD', headers: { Authorization: authHeader() }, signal })
+  await res.body?.cancel()
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(`WebDAV 读取文件信息失败 (${res.status})`)
+  const length = res.headers.get('content-length')
+  const modified = Date.parse(res.headers.get('last-modified') || '')
+  return { size: length === null ? null : Number(length), modifiedAt: Number.isFinite(modified) ? modified : null }
+}
+
 // 视频读取:透传 Range,上游回 206 时原样把 Content-Range 交给调用方。
 // 上游不支持 Range(回 200)时退回整段返回,由路由按 200 处理。
 export async function openStream(filename, relativePath = filename, rangeHeader = null, folder = config().folder) {

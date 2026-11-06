@@ -13,7 +13,7 @@ import {
   releaseMediaName,
   storeNewMedia,
 } from '../storage.js'
-import { mediaDateParts } from '../media-path.js'
+import { MEDIA_CATEGORY, mediaDateParts } from '../media-path.js'
 import { IMAGE_EXT, MIME_BY_EXT, UPLOAD_NAME_RE } from '../services/site.js'
 import { isReferenced } from '../services/media.js'
 
@@ -111,8 +111,12 @@ export function registerUploads(app) {
           db.prepare('SELECT 1 FROM pending_uploads WHERE hash = ? LIMIT 1').get(hash),
         )
         filename = reserveMediaName((attempt) => stampedName(hash, ext, unique || attempt > 0, startedAt))
-        storagePath = await storeNewMedia(filename, storage, startedAt, (relativePath, options) =>
-          putImage(filename, buf, MIME_BY_EXT[ext], relativePath, storage, options),
+        storagePath = await storeNewMedia(
+          filename,
+          storage,
+          startedAt,
+          MEDIA_CATEGORY.photo,
+          (relativePath, options) => putImage(filename, buf, MIME_BY_EXT[ext], relativePath, storage, options),
         )
       }
       if (exist)

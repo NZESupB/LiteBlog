@@ -1,4 +1,4 @@
-import { animatePresence, animateElement } from './motion.js'
+import { animatePresence, animateElement, motionTiming } from './motion.js'
 import { replaceSelection } from './text-selection.js'
 
 const EMOJI_TEXT = `
@@ -124,7 +124,7 @@ export function toggleEmojiPanel(input, trigger) {
     }
     animatePresence(panel, false, {
       className: 'emoji-panel-presence',
-      duration: 180,
+      duration: motionTiming.popover,
       remove: true,
       immediate,
       onComplete() {

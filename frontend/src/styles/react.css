@@ -47,7 +47,7 @@ form.settings-card,
 }
 .avatar img {
   opacity: 0;
-  transition: opacity 160ms cubic-bezier(0.23, 1, 0.32, 1);
+  transition: opacity 160ms var(--ease-out);
 }
 .avatar-loaded img {
   opacity: 1;
@@ -226,8 +226,8 @@ form.settings-card,
   cursor: pointer;
   overflow-wrap: anywhere;
   transition:
-    background-color 0.15s ease,
-    color 0.15s ease;
+    background-color var(--dur-fast) ease,
+    color var(--dur-fast) ease;
 }
 /* 触屏点按后 :hover 会粘滞，悬停反馈只给精细指针。 */
 @media (hover: hover) and (pointer: fine) {
@@ -263,8 +263,8 @@ form.settings-card,
   font-size: 12px;
   cursor: pointer;
   transition:
-    color 0.15s ease,
-    background-color 0.15s ease;
+    color var(--dur-fast) ease,
+    background-color var(--dur-fast) ease;
 }
 @media (hover: hover) and (pointer: fine) {
   .comment-action-btn:hover {
@@ -450,9 +450,9 @@ form.settings-card,
   cursor: pointer;
   flex-shrink: 0;
   transition:
-    background-color 0.15s ease,
-    color 0.15s ease,
-    transform 0.2s cubic-bezier(0.23, 1, 0.32, 1);
+    background-color var(--dur-fast) ease,
+    color var(--dur-fast) ease,
+    transform 0.2s var(--ease-out);
 }
 .time-picker-control.is-open .time-picker-toggle {
   color: var(--accent-deep);
@@ -497,9 +497,9 @@ form.settings-card,
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition:
-    background-color 0.15s ease,
-    color 0.15s ease,
-    border-color 0.15s ease;
+    background-color var(--dur-fast) ease,
+    color var(--dur-fast) ease,
+    border-color var(--dur-fast) ease;
 }
 .preset-chip.active {
   border-color: var(--accent);
@@ -549,8 +549,8 @@ form.settings-card,
   color: var(--ink);
   cursor: pointer;
   transition:
-    background-color 0.15s ease,
-    color 0.15s ease;
+    background-color var(--dur-fast) ease,
+    color var(--dur-fast) ease;
 }
 .time-cell.selected {
   background: var(--accent);
@@ -592,8 +592,8 @@ form.settings-card,
   color: var(--muted);
   cursor: pointer;
   transition:
-    background-color 0.15s ease,
-    color 0.15s ease,
+    background-color var(--dur-fast) ease,
+    color var(--dur-fast) ease,
     transform 0.12s ease;
 }
 .info-hint-button:focus-visible {
@@ -810,8 +810,8 @@ form.settings-card,
   background: var(--surface);
   cursor: pointer;
   transition:
-    background-color 0.15s ease,
-    border-color 0.15s ease,
+    background-color var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
     transform 0.12s ease;
 }
 .settings-card input[type='checkbox'] {
@@ -835,8 +835,8 @@ form.settings-card,
   transform: rotate(45deg) scale(0.5);
   opacity: 0;
   transition:
-    opacity 0.15s ease,
-    transform 0.15s ease;
+    opacity var(--dur-fast) ease,
+    transform var(--dur-fast) ease;
 }
 .settings-card input[type='radio']::after {
   width: 8px;
@@ -846,8 +846,8 @@ form.settings-card,
   transform: scale(0.4);
   opacity: 0;
   transition:
-    opacity 0.15s ease,
-    transform 0.15s ease;
+    opacity var(--dur-fast) ease,
+    transform var(--dur-fast) ease;
 }
 .settings-card input[type='checkbox']:checked,
 .settings-card input[type='radio']:checked {
@@ -905,9 +905,9 @@ form.settings-card,
   font-size: var(--fs-footnote);
   cursor: pointer;
   transition:
-    background-color 0.15s ease,
-    border-color 0.15s ease,
-    color 0.15s ease;
+    background-color var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    color var(--dur-fast) ease;
 }
 .api-source-option:has(input:checked) {
   border-color: var(--accent);
@@ -1117,5 +1117,56 @@ form.settings-card,
   }
   .compact-notify-action {
     max-width: 100%;
+  }
+}
+.residual-group {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.residual-group legend {
+  padding: 0;
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: var(--fs-footnote);
+  font-weight: 600;
+}
+.residual-list {
+  display: grid;
+  gap: 2px;
+  max-height: min(420px, 60vh);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+.settings-card label.residual-item {
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.residual-body {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.residual-reason {
+  color: var(--ink);
+  font-size: var(--fs-footnote);
+}
+.residual-path,
+.residual-meta {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  overflow-wrap: anywhere;
+}
+@media (hover: hover) and (pointer: fine) {
+  .settings-card label.residual-item:hover {
+    background: var(--fill);
   }
 }
