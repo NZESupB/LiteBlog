@@ -8,8 +8,8 @@ import { FFMPEG, command, baseOptions, inputOptions } from './video-encoder.js'
 import { artifact, signature, hashFile, nextGeneration } from './video-checkpoints.js'
 import { probe, metrics, compatible, directContainer, hdrType, remuxVideo, encodeVideo } from './video-processing.js'
 import { videoReferenced, originalReady, promotePublishedVideo } from './video-publication.js'
-import { RETENTION_MS, TYPES, assertActive, draftActive, persistJob, applySelection, compareVersions, transaction } from './video-job-state.js'
-import { filename, verifySource, faststart, saveOutput, registerMedia, registerPending, cleanTemp, cleanStored } from './video-job-files.js'
+import { ACTIVE, RETENTION_MS, TYPES, assertActive, draftActive, persistJob, applySelection, compareVersions, transaction } from './video-job-state.js'
+import { filename, verifySource, faststart, saveOutput, discardSavedOutput, registerMedia, registerPending, cleanTemp, cleanStored } from './video-job-files.js'
 
 function setPhase(job, phase) {
   assertActive(job)
@@ -18,6 +18,29 @@ function setPhase(job, phase) {
   job.phase = phase; job.phaseStartedAt = now
   if (!['compressing', 'remuxing'].includes(phase)) job.estimatedRemainingMs = null
   job.expiresAt = now + RETENTION_MS; persistJob(job)
+}
+
+// 压缩期的异步操作共用同一停止信号：用户保留原文件只中断压缩，不把任务判成取消。
+// 控制器在压缩的第一次异步操作前就建立，探测在途时选择原文件也能立即生效。
+const workSignal = (job) => {
+  job.compressionController ||= new AbortController()
+  return AbortSignal.any([job.controller.signal, job.compressionController.signal])
+}
+// 用户明确保留原文件后压缩没有继续的意义：中断编码、丢弃检查点，任务以「仅原文件」结束。
+// 管线中断、select 请求与启动恢复都会调用，因此保持幂等：只在仍处理中时改状态，清理始终执行。
+export async function finalizeKeepOriginal(job) {
+  if (!originalReady(job)) return
+  if (ACTIVE.has(job.status)) {
+    transaction(() => {
+      if (job.phaseStartedAt) { job.timings[job.phase] = (job.timings[job.phase] || 0) + Date.now() - job.phaseStartedAt; job.phaseStartedAt = null }
+      job.error = ''; job.retryable = false; job.estimatedRemainingMs = null
+      compareVersions(job)
+      job.status = job.phase = 'done'; job.progress = 100; job.finishedAt ||= Date.now()
+      persistJob(job)
+    })
+  }
+  db.prepare('DELETE FROM video_artifacts WHERE job_id = ?').run(job.id)
+  await cleanTemp(job)
 }
 async function ensureOriginal(job, sourceHash) {
   job.variants ||= {}
@@ -35,10 +58,12 @@ export async function processJob(job, runtime, prepareOnly = false) {
   job.attemptStartedAt = Date.now(); job.startedAt ||= job.attemptStartedAt; job.finishedAt = null
   job.error = ''; job.retryable = false; job.encodingSpeed = null; job.estimatedRemainingMs = null
   nextGeneration(job)
+  // 每次尝试都用新的压缩信号：停压后重试不会被上一次已中断的控制器挡住。
+  job.compressionController = new AbortController()
   const phase = (value) => setPhase(job, value)
   const run = async (args, segment) => {
     let buffer = ''
-    await command(FFMPEG, args, { signal: job.controller.signal, timeout: segment ? 0 : 30 * 60 * 1000, idleTimeout: segment ? 10 * 60 * 1000 : 0,
+    await command(FFMPEG, args, { signal: workSignal(job), timeout: segment ? 0 : 30 * 60 * 1000, idleTimeout: segment ? 10 * 60 * 1000 : 0,
       onOutput(chunk) {
         buffer += chunk; const lines = buffer.split('\n'); buffer = lines.pop() || ''
         for (const line of lines) {
@@ -96,7 +121,11 @@ export async function processJob(job, runtime, prepareOnly = false) {
       job.status = 'queued'; phase('compression_queued')
     }
     if (prepareOnly) return
-    info ||= await probe(job.source, job.controller.signal)
+    // 用户在原件就绪后选择保留原文件：不再起压缩，直接按「仅原文件」收尾。
+    if (job.keepOriginal) { await finalizeKeepOriginal(job); return }
+    // 探测也跟随停止信号；返回后再复核一次，避免探测在途时的选择被后续流程覆盖。
+    info ||= await probe(job.source, workSignal(job))
+    if (job.keepOriginal) { await finalizeKeepOriginal(job); return }
     let output = null
     if (job.settings.enabled) {
       job.status = 'compressing'; phase('planning')
@@ -109,7 +138,9 @@ export async function processJob(job, runtime, prepareOnly = false) {
     if (output) {
       job.compressedFilename ||= filename('.mp4', job.storageTime)
       job.status = 'saving'; phase('saving_compressed')
-      const storagePath = await saveOutput(job, job.compressedFilename, output.path, 'video/mp4', output.hash)
+      const storagePath = await saveOutput(job, job.compressedFilename, output.path, 'video/mp4', output.hash, workSignal(job))
+      // 保存在途时用户可能已选择只保留原文件：回收刚保存的产物，不登记压缩版。
+      if (job.keepOriginal) { await discardSavedOutput(job, job.compressedFilename); await finalizeKeepOriginal(job); return }
       registerMedia(() => {
         registerPending(job, job.compressedFilename, output.hash, storagePath)
         job.variants.compressed = { ...metrics(output.metadata, output.size), filename: job.compressedFilename, storagePath, backend: job.backend,
@@ -132,6 +163,7 @@ export async function processJob(job, runtime, prepareOnly = false) {
     if (job.status === 'done') console.warn(`视频已完成，暂存清理待下次启动：${error.message}`)
     else if (runtime.stopping() && job.controller.signal.aborted) { job.status = 'queued'; job.phase = 'queued'; job.error = ''; job.retryable = false }
     else if (job.controller.signal.aborted) { job.status = job.phase = 'cancelled'; job.error = '' }
+    else if (job.keepOriginal) { if (job.compressedFilename) await discardSavedOutput(job, job.compressedFilename); await finalizeKeepOriginal(job) }
     else if (!draftActive(job) && !videoReferenced(job)) {
       job.status = job.phase = 'cancelled'; job.error = ''; job.retryable = false
       await cleanStored(job); await cleanTemp(job)

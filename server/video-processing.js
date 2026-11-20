@@ -114,18 +114,16 @@ export async function validateVideo(file, source, signal, expectedFrames = null,
 
 // 片段/合并产物只用于最终保存或重封装；remux 与直通共用同一校验路径。
 export async function remuxVideo(job, info, run) {
-  const signal = job.controller.signal
   return artifact(job, 'remux.mp4', signature({ source: job.sourceHash, mode: 'remux' }),
     (file) => run([...baseOptions, ...inputOptions, '-i', job.source, '-map', `0:${info.video.index}`, '-map', '0:a:0?', '-c', 'copy', '-map_metadata', '-1',
-      '-map_chapters', '-1', '-tag:v', 'hvc1', '-movflags', '+faststart', '-progress', 'pipe:1', file]), (file) => validateVideo(file, info, signal))
+      '-map_chapters', '-1', '-tag:v', 'hvc1', '-movflags', '+faststart', '-progress', 'pipe:1', file]), (file, signal) => validateVideo(file, info, signal))
 }
 
 export async function encodeVideo(job, info, phase, run) {
-  const signal = job.controller.signal
   const fingerprint = signature({ source: job.sourceHash, profile: job.profile, encoder: job.encoder, info: info.video })
   phase('planning')
   const planArtifact = await artifact(job, 'frames.json', signature({ source: job.sourceHash, stream: info.video.index }),
-    async (file) => writeFile(file, JSON.stringify(await framePlan(job.source, info, signal))), async (file) => JSON.parse(await readFile(file, 'utf8')))
+    async (file, signal) => writeFile(file, JSON.stringify(await framePlan(job.source, info, signal))), async (file) => JSON.parse(await readFile(file, 'utf8')))
   const plan = planArtifact.metadata
   const segments = []
   job.segmentCount = plan.segments.length
@@ -145,7 +143,7 @@ export async function encodeVideo(job, info, phase, run) {
         '-bsf:v', `setts=pts=PTS:dts=DTS:duration=if(lte(DURATION\\,1)\\,${info.rate > MAX_FRAME_RATE ? 1 / MAX_FRAME_RATE : segment.lastDuration}/TB\\,DURATION)`,
         ...(hdrType(info) ? ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709'] : []),
         '-tag:v', 'hvc1', '-movflags', '+faststart', '-progress', 'pipe:1', file], segment)
-    }, (file) => validateVideo(file, info, signal, info.rate <= MAX_FRAME_RATE ? segment.frames : null, segment.duration))
+    }, (file, signal) => validateVideo(file, info, signal, info.rate <= MAX_FRAME_RATE ? segment.frames : null, segment.duration))
     segments.push({ ...result, duration: segment.duration })
     job.completedSegments++
     job.completedSeconds += segment.duration
@@ -157,7 +155,7 @@ export async function encodeVideo(job, info, phase, run) {
     phase('audio')
     audio = await artifact(job, 'audio.m4a', signature({ source: job.sourceHash, audio: info.audio[0] }),
       (file) => run([...baseOptions, ...inputOptions, '-threads', String(job.encoder.threads), '-i', job.source, '-map', '0:a:0', '-vn', '-af', 'asetpts=PTS-STARTPTS',
-        '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-map_metadata', '-1', file]), async (file) => {
+        '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-map_metadata', '-1', file]), async (file, signal) => {
         const raw = JSON.parse(await command(FFPROBE, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', file], { signal }))
         const stream = raw.streams.find((s) => s.codec_type === 'audio')
         if (!stream || stream.codec_name !== 'aac' || stream.channels > 2 || Math.abs(Number(raw.format.duration) - Number(info.audio[0].duration || info.duration)) > .2) throw new Error('音频检查点验证失败')
@@ -172,7 +170,7 @@ export async function encodeVideo(job, info, phase, run) {
     await run([...baseOptions, '-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '1', '-i', list,
       ...(audio ? ['-itsoffset', String(audioOffset), '-i', audio.path] : []), '-map', '0:v:0', ...(audio ? ['-map', '1:a:0'] : []),
       '-c', 'copy', '-tag:v', 'hvc1', '-video_track_timescale', '90000', '-movflags', '+faststart', '-map_metadata', '-1', file])
-  }, async (file) => {
+  }, async (file, signal) => {
     const audioEnd = info.audio.length ? (Number(info.audio[0].start_time || 0) - plan.videoStart + Number(info.audio[0].duration || info.duration)) : 0
     const final = await validateVideo(file, info, signal, info.rate <= MAX_FRAME_RATE ? plan.segments.reduce((sum, s) => sum + s.frames, 0) : null, Math.max(plan.duration, audioEnd))
     if (final.audio.length !== (info.audio.length ? 1 : 0) || final.audio.some((s) => s.codec_name !== 'aac' || s.channels > 2)) throw new Error('最终音轨验证失败')

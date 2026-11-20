@@ -13,6 +13,7 @@ export interface VideoResult {
   phase?: string
   originalReady?: boolean
   compressionPending?: boolean
+  keepOriginal?: boolean
   error?: string
   totalElapsedMs?: number
   variants?: Partial<Record<'original' | 'compressed', VideoVersion>>

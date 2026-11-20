@@ -341,7 +341,8 @@ function VideoSettings() {
         </label>
       )}
       <p className="storage-hint">
-        原件就绪后即可发布，压缩在后台继续；Live 实况视频默认压缩。此开关仅影响后续普通视频上传。
+        原件就绪后即可发布，压缩在后台继续；压缩期间在对比里采用原文件会立即停止后台压缩。Live
+        实况视频默认压缩。此开关仅影响后续普通视频上传。
       </p>
       <p
         className="form-message"

@@ -10,6 +10,7 @@ export const MiB = 1024 ** 2
 export const CHUNK_BYTES = 8 * MiB
 export const RETENTION_MS = 24 * 60 * 60 * 1000
 export const ACTIVE = new Set(['receiving', 'queued', 'compressing', 'saving', 'comparing'])
+export const KEEP_ORIGINAL_MESSAGE = '已按你的选择保留原文件，后台压缩已停止'
 export const TYPES = { 'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/webm': '.webm', 'video/x-m4v': '.mp4' }
 function numberConfig(key, fallback, min, max) {
   const value = Number(configValue(key, fallback))
@@ -49,7 +50,8 @@ export function view(job) {
     currentSegment: job.currentSegment || 0, completedSeconds: job.completedSeconds || 0,
     message: job.message || '', backend: job.backend, name: job.name || '', needsPoster: job.needsPoster,
     livePhoto: Boolean(job.livePhoto), originalReady: originalReady(job),
-    compressionPending: Boolean(originalReady(job) && job.settings?.enabled && ACTIVE.has(job.status) && !job.retryable),
+    compressionPending: Boolean(originalReady(job) && job.settings?.enabled && !job.keepOriginal && ACTIVE.has(job.status) && !job.retryable),
+    keepOriginal: Boolean(job.keepOriginal),
     clientUploadId: job.clientUploadId || '', fingerprint: job.identity?.fingerprint || '', expiresAt: job.expiresAt,
     variants, versions: variants, comparison: job.comparison || null, recommendedVariant: job.recommendedVariant || '', selectedVariant: job.selectedVariant || '',
     selectionSource: job.selectionSource || 'auto', selectionUpdatedAt: job.selectionUpdatedAt || 0,
@@ -65,7 +67,7 @@ export function view(job) {
 }
 export function persistJob(job) {
   const snapshot = { ...job }
-  for (const key of ['controller', 'runPromise', 'cleanupPromise', 'receivingPromise', 'initializing', 'source', 'directory', 'capability', 'busy', 'attemptStartedAt', 'phaseStartedAt', 'generation']) delete snapshot[key]
+  for (const key of ['controller', 'compressionController', 'runPromise', 'cleanupPromise', 'receivingPromise', 'initializing', 'source', 'directory', 'capability', 'busy', 'attemptStartedAt', 'phaseStartedAt', 'generation']) delete snapshot[key]
   snapshot.processingMs = view(job).elapsedMs
   snapshot.timings = view(job).phaseElapsedMs
   db.prepare(`INSERT INTO video_jobs (id, user_id, draft_id, status, snapshot, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -94,7 +96,8 @@ export function compareVersions(job) {
   const savingBytes = compressed ? original.size - compressed.size : 0
   const savingPercent = compressed ? savingBytes / original.size * 100 : 0
   job.recommendedVariant = compressed && (savingBytes > 0 || !original.playbackCompatible) ? 'compressed' : 'original'
-  const reason = !compressed ? (job.passthrough === 'source' ? '原文件已符合目标，无需生成重复版本' : '保留已保存的原文件')
+  const reason = job.keepOriginal && !compressed ? KEEP_ORIGINAL_MESSAGE
+    : !compressed ? (job.passthrough === 'source' ? '原文件已符合目标，无需生成重复版本' : '保留已保存的原文件')
     : !original.playbackCompatible ? '原文件的播放格式需要转换，推荐经过验证的 MP4 版本'
       : savingBytes > 0 ? '压缩版本经过验证且体积更小' : '原文件适合播放且体积更小或相同'
   const changes = []

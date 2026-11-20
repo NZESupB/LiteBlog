@@ -830,13 +830,20 @@ function VideoDetails({
                         item._status === 'done' &&
                         (result.selectionSource === 'user' || !result.compressionPending)
                           ? '已采用'
-                          : `采用${label}`}
+                          : variant === 'original' && result.compressionPending
+                            ? '采用原文件并停止压缩'
+                            : `采用${label}`}
                       </button>
                     )}
                 </p>
               )
             )
           })}
+          {result.keepOriginal && !result.variants?.compressed && (
+            <p className="storage-hint">
+              已按你的选择保留原文件，后台压缩已停止；之后需要压缩版本时请重新上传视频。
+            </p>
+          )}
           {result.comparison?.compressed && (
             <p>
               {result.comparison.savingPercent >= 0 ? '节省' : '增大'}{' '}

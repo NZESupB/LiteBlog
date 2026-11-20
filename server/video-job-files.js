@@ -106,7 +106,8 @@ export async function faststart(file) {
     return false
   } finally { await handle.close() }
 }
-export async function saveOutput(job, name, file, type, hash) {
+// work 是本次压缩的停止信号：压缩产物的验证、写入与重试都能被「保留原文件」立即打断。
+export async function saveOutput(job, name, file, type, hash, work = null) {
   const size = (await stat(file)).size
   job.storageIntents ||= {}
   let intent = job.storageIntents[name]
@@ -117,7 +118,7 @@ export async function saveOutput(job, name, file, type, hash) {
     job.storageIntents[name] = intent; persistJob(job)
   }
   if (intent.size !== size || intent.hash !== hash) throw new Error('保存产物与持久化意图不一致')
-  const signal = AbortSignal.any([job.controller.signal, AbortSignal.timeout(30 * 60 * 1000)])
+  const signal = AbortSignal.any([job.controller.signal, ...(work ? [work] : []), AbortSignal.timeout(30 * 60 * 1000)])
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
       assertActive(job)
@@ -135,6 +136,21 @@ export async function saveOutput(job, name, file, type, hash) {
     persistJob(job); assertActive(job)
     return intent.path
   } catch (error) { error.retryable = true; throw error }
+}
+// 只回收本任务刚保存、尚未登记为待引用的产物（例如选原文件停压后留下的压缩版）。
+// 不能走 cleanStored：它会连用户要保留的原件一起删掉。
+export async function discardSavedOutput(job, name) {
+  const file = job.stored.find((entry) => entry.filename === name)
+  if (!file || referenced(name) || db.prepare('SELECT 1 FROM pending_uploads WHERE filename = ?').get(name)) return
+  let target
+  try {
+    target = await ownedStoredFile(job, file)
+    if (target) await deleteImage(name, target.backend, target.path)
+  } catch (error) {
+    console.warn(`视频任务 ${job.id} 回收未采用产物 ${name} 失败，已保留登记待重试：${error.message}`)
+    return
+  }
+  if (target) forgetStoredFile(job, file)
 }
 export function registerMedia(work) {
   try { return transaction(work) } catch (error) { error.retryable = true; throw error }

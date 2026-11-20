@@ -18,7 +18,7 @@ import { videoReferenced, originalReady, promotePublishedVideo } from './video-p
 import { MiB, CHUNK_BYTES, RETENTION_MS, ACTIVE, TYPES, MAX_BYTES, MAX_JOBS, settings, fail, transaction, referenced, draftActive, assertActive,
   selectionReady, view, persistJob, applySelection, validateIdentity } from './video-job-state.js'
 import { verifySource, cleanTemp, cleanStored, ownedStoredFile, forgetStoredFile } from './video-job-files.js'
-import { processJob } from './video-job-pipeline.js'
+import { processJob, finalizeKeepOriginal } from './video-job-pipeline.js'
 
 // 任务注册表、启动恢复、创建/接收/完成/取消/过期清理、队列与路由；模块级可变状态只在这里。
 const jobs = new Map()
@@ -67,6 +67,8 @@ async function initialize() {
           throw new Error('已保存的原件缺失或损坏，不能发布，请重新上传')
         }
       }
+      // 保留原文件的意图在重启后仍然有效，且此时暂存可能已被清掉，不能先跑 verifySource。
+      if (job.keepOriginal && originalReady(job)) { await finalizeKeepOriginal(job); continue }
       await verifySource(job)
       if (!job.settings?.version && !job.profile) {
         job.settings = settings()
@@ -349,14 +351,20 @@ videoJobsApp.post('/:id/select', async (c) => {
   try { transaction(() => {
     applySelection(job, body.variant)
     job.selectionSource = 'user'; job.selectionUpdatedAt = Date.now()
+    job.keepOriginal = body.variant === 'original'
     if (!ACTIVE.has(job.status)) { job.retryable = false; job.status = job.phase = 'done'; job.finishedAt ||= Date.now(); job.progress = 100 }
     job.message = `已采用${body.variant === 'original' ? '原文件' : '压缩版本'}${job.error ? '；处理失败原因仍保留' : ''}`
     persistJob(job)
   }) } catch (error) {
-    for (const key of ['filename', 'selectedVariant', 'storagePath', 'size', 'codec', 'duration', 'selectionSource', 'selectionUpdatedAt', 'retryable', 'status', 'phase', 'finishedAt', 'progress', 'message']) job[key] = previous[key]
+    for (const key of ['filename', 'selectedVariant', 'storagePath', 'size', 'codec', 'duration', 'selectionSource', 'selectionUpdatedAt', 'keepOriginal', 'retryable', 'status', 'phase', 'finishedAt', 'progress', 'message']) job[key] = previous[key]
     throw error
   }
-  if (!ACTIVE.has(job.status)) await cleanTemp(job)
+  if (job.keepOriginal) {
+    // 采用原文件后压缩没有继续的意义：中断编码并等它按「仅原文件」收尾，避免继续空转。
+    job.compressionController?.abort(new DOMException('已按你的选择保留原文件', 'AbortError'))
+    await job.runPromise
+    await finalizeKeepOriginal(job)
+  } else if (!ACTIVE.has(job.status)) await cleanTemp(job)
   return c.json(view(job))
 })
 videoJobsApp.post('/:id/resume', async (c) => {
@@ -369,7 +377,7 @@ videoJobsApp.post('/:id/resume', async (c) => {
     }
     job.identity = identity; job.expiresAt = Date.now() + RETENTION_MS; persistJob(job)
   } else if (job.retryable) {
-    assertActive(job); job.retryable = false; job.error = ''; job.status = job.phase = 'queued'; persistJob(job); scheduleJobs()
+    assertActive(job); job.retryable = false; job.error = ''; job.keepOriginal = false; job.status = job.phase = 'queued'; persistJob(job); scheduleJobs()
   }
   return c.json(view(job))
 })
