@@ -250,11 +250,18 @@ button:focus:not(:focus-visible), a:focus:not(:focus-visible), input:focus:not(:
 }
 
 .site-nav { margin-left: auto; display: flex; align-items: center; gap: 14px; flex-shrink: 0; font-size: var(--fs-footnote); }
-.nav-segments { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: var(--radius-pill); background: var(--fill); }
-.nav-segments a { display: inline-flex; align-items: center; justify-content: center; min-height: 30px; padding: 4px 16px; border-radius: var(--radius-pill); color: var(--muted); font-weight: 500; }
-.nav-segments a.active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 3px rgba(0, 0, 0, .08); }
-[data-theme="dark"] .nav-segments a.active { background: var(--surface-3); box-shadow: none; }
+.nav-segments { position: relative; display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: var(--radius-pill); background: var(--fill); }
+.nav-segments a { position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center; min-height: 30px; padding: 4px 16px; border-radius: var(--radius-pill); color: var(--muted); font-weight: 500; }
+.nav-segments a.active { color: var(--ink); }
 .nav-segments a:not(.active):hover { color: var(--ink); }
+/* 激活态胶囊单独一层：位置由 left/width 落位，切换时的滑移交给 ui/motion.js 的 transform。 */
+.nav-segments-indicator {
+  position: absolute; z-index: 0; pointer-events: none;
+  border-radius: var(--radius-pill); background: var(--surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .08);
+}
+[data-theme="dark"] .nav-segments-indicator { background: var(--surface-3); box-shadow: none; }
+.nav-segments-indicator[hidden] { display: none; }
 #userArea { display: inline-flex; align-items: center; gap: 10px; }
 #userArea.guest a { display: inline-flex; align-items: center; min-height: 30px; padding: 4px 14px; border-radius: var(--radius-pill); background: var(--accent); color: var(--on-accent); font-weight: 600; font-size: var(--fs-footnote); }
 .link-btn { display: inline-flex; align-items: center; min-height: 30px; padding: 0 4px; background: none; border: none; color: var(--muted); font-size: var(--fs-footnote); }
@@ -574,7 +581,9 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover {
 .comment-form[hidden] { display: none; }
 .comment-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-top: 14px; }
 .comment-form.keyboard-open { margin-bottom: var(--comment-keyboard-space, 0px); }
-.comment-input { flex: 1; min-height: 38px; resize: none; padding: 9px 12px; border-radius: var(--radius-lg); }
+.comment-input { flex: 1 1 100%; min-height: 38px; max-height: 160px; padding: 9px 12px; border-radius: var(--radius-lg); resize: none; overflow-x: hidden; overflow-y: auto; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.comment-form-foot { display: flex; flex: 1 1 100%; align-items: center; justify-content: flex-end; gap: 8px; }
+.comment-edit-form { margin-top: 8px; }
 .emoji-btn {
   display: flex; align-items: center; justify-content: center; width: 36px; height: 36px;
   flex-shrink: 0; padding: 0; border: 0; border-radius: 50%; background: var(--fill); color: var(--muted);

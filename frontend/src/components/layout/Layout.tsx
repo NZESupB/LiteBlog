@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { Bell, Heart, Image, List, LogOut, Settings, User } from 'lucide-react'
 import { useApp } from '../../app/AppProviders'
@@ -10,11 +10,14 @@ import { Presence } from './Presence'
 import { WriteIcon } from '../WriteIcon'
 import { Avatar } from '../Avatar'
 import {
+  animateElement,
   animatePresence,
   cancelFlip,
   disposeAnimations,
   flipSiblings,
+  motionEasing,
   motionTiming,
+  prefersReducedMotion,
 } from '../../native/ui/motion.js'
 
 export function Layout({ children }: { children: React.ReactNode }) {
@@ -23,6 +26,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
     navigate = useNavigate()
   const header = useRef<HTMLElement>(null),
     sentinel = useRef<HTMLDivElement>(null)
+  const segments = useRef<HTMLDivElement>(null)
+  const capsule = useRef<HTMLSpanElement>(null)
+  const capsuleLeft = useRef<number | null>(null)
+  const capsuleAnimation = useRef<{
+    node: HTMLSpanElement
+    animation: { finished: Promise<unknown> }
+  } | null>(null)
   const [menu, setMenu] = useState<'user' | 'bell' | null>(null),
     [items, setItems] = useState<Notice[]>([])
   const writeSlot = useRef<HTMLSpanElement>(null)
@@ -133,6 +143,64 @@ export function Layout({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     setMenu(null)
   }, [location.pathname])
+  // 顶栏分段导航的胶囊指示器：只度量当前激活项，静止态由 left/width 直接落位，
+  // 切换时用一段 transform 位移接上，复用 selection 时长与 out 缓动。
+  const navIndex = location.pathname === '/' ? 0 : location.pathname === '/gallery' ? 1 : -1
+  const navIndexRef = useRef(navIndex)
+  navIndexRef.current = navIndex
+  const placeCapsule = useCallback((animate: boolean) => {
+    const container = segments.current,
+      node = capsule.current
+    if (!container || !node) return
+    const index = navIndexRef.current
+    const links = container.querySelectorAll<HTMLElement>('a')
+    const target = index < 0 ? undefined : links[index]
+    // 非主标签路由、或分段导航被窄屏隐藏时，指示器直接隐藏且不保留位移。
+    if (!target || !target.offsetWidth || !container.getClientRects().length) {
+      node.hidden = true
+      capsuleLeft.current = null
+      node.style.transform = ''
+      return
+    }
+    node.hidden = false
+    const nextLeft = target.offsetLeft
+    const previousLeft = capsuleLeft.current
+    capsuleLeft.current = nextLeft
+    node.style.width = `${target.offsetWidth}px`
+    node.style.height = `${target.offsetHeight}px`
+    node.style.top = `${target.offsetTop}px`
+    node.style.left = `${nextLeft}px`
+    const offset = previousLeft === null ? 0 : previousLeft - nextLeft
+    // 每个标签一个全新节点，本地 Motion 不会因上一次的终值缓存而把这次滑移判成「没变化」。
+    const running = capsuleAnimation.current?.node === node ? capsuleAnimation.current : null
+    if (!animate || !offset || prefersReducedMotion() || running) {
+      node.style.transform = 'translateX(0px)'
+      return
+    }
+    const animation = animateElement(
+      node,
+      { transform: 'translateX(0px)' },
+      {
+        initial: { transform: `translateX(${offset}px)` },
+        duration: motionTiming.selection,
+        easing: motionEasing.out,
+      },
+    )
+    capsuleAnimation.current = { node, animation }
+    void animation.finished.then(() => {
+      if (capsuleAnimation.current?.animation === animation) capsuleAnimation.current = null
+    })
+  }, [])
+  useLayoutEffect(() => {
+    placeCapsule(true)
+  }, [navIndex, site.user, placeCapsule])
+  useEffect(() => {
+    // 字号/字体在加载后到位会改变链接宽度：重排但不再补播位移。
+    const settle = () => placeCapsule(false)
+    window.addEventListener('resize', settle)
+    document.fonts?.ready.then(settle).catch(() => {})
+    return () => window.removeEventListener('resize', settle)
+  }, [placeCapsule])
   return (
     <>
       <div className="top-material-sentinel" ref={sentinel} />
@@ -148,7 +216,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
             {site.anniversary && <DayProgress anniversary={site.anniversary} />}
           </div>
           <nav className="site-nav" aria-label="主要导航">
-            <div className="nav-segments">
+            <div className="nav-segments" ref={segments}>
+              <span
+                key={navIndex}
+                className="nav-segments-indicator"
+                ref={capsule}
+                aria-hidden="true"
+                hidden
+              />
               <NavLink end to="/">
                 时间轴
               </NavLink>

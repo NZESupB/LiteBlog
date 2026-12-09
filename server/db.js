@@ -78,7 +78,8 @@ db.exec(`
     user_id    INTEGER NOT NULL REFERENCES users(id),
     reply_to   INTEGER,
     content    TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id);
   CREATE TABLE IF NOT EXISTS post_reactions (
@@ -229,6 +230,10 @@ if (!commentColumns.some((col) => col.name === 'reply_to')) {
   db.exec('ALTER TABLE comments ADD COLUMN reply_to INTEGER')
 }
 db.exec('CREATE INDEX IF NOT EXISTS idx_comments_reply_to ON comments(reply_to)')
+// 旧库补列:评论可编辑后记录最后修改时间,NULL 表示从未编辑过(不误标「已编辑」)。
+if (!commentColumns.some((col) => col.name === 'updated_at')) {
+  db.exec('ALTER TABLE comments ADD COLUMN updated_at TEXT')
+}
   if (seed) seedAccounts(db)
 }
 

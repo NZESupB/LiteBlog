@@ -135,6 +135,7 @@ form.settings-card,
 }
 .comment-form-head {
   display: flex;
+  flex: 1 1 100%;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 6px;

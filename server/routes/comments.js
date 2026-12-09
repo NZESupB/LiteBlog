@@ -9,28 +9,45 @@ import {
 } from '../push.js'
 import { siteConfig, attachAvatars, postOr404, withinEditWindow } from '../services/site.js'
 
+// 评论行的完整读取形状：根评论与回复共用同一套关联查询，编辑响应也复用它。
+const COMMENT_SELECT = `SELECT c.id, c.content, c.created_at, c.updated_at, c.user_id, c.reply_to,
+  u.name AS author, u.avatar_filename,
+  reply_user.name AS reply_author, reply_user.avatar_filename AS reply_avatar_filename,
+  reply.content AS reply_content
+  FROM comments c JOIN users u ON u.id = c.user_id
+  LEFT JOIN comments reply ON reply.id = c.reply_to AND reply.post_id = c.post_id
+  LEFT JOIN users reply_user ON reply_user.id = reply.user_id`
+
+// 仅作者本人、且在发布后 24 小时内可编辑；前端只依赖这个服务端标志控制入口显示。
+function canEditComment(row, me) {
+  return Boolean(me && row.user_id === me.id && withinEditWindow(row))
+}
+
+// CRLF 统一为 LF 后去除首尾空白，保留内部换行与空格。
+const normalizeCommentContent = (value) => String(value ?? '').replace(/\r\n/g, '\n').trim()
+
+function readComment(postId, commentId) {
+  const row = db.prepare(`${COMMENT_SELECT} WHERE c.id = ? AND c.post_id = ?`).get(commentId, postId)
+  return row ? attachAvatars([row])[0] : null
+}
+
 export function registerComments(app) {
   app.get('/api/posts/:id/comments', (c) => {
     const [post, error] = postOr404(c)
     if (error) return error
-    if (siteConfig().privateMode && !c.get('user') && !post.public_text)
+    const me = c.get('user')
+    if (siteConfig().privateMode && !me && !post.public_text)
       return c.json({ error: '请先登录' }, 401)
-    const rows = db
-      .prepare(
-        `SELECT c.id, c.content, c.created_at, c.user_id, c.reply_to, u.name AS author, u.avatar_filename,
-      reply_user.name AS reply_author, reply_user.avatar_filename AS reply_avatar_filename, reply.content AS reply_content
-      FROM comments c JOIN users u ON u.id = c.user_id
-      LEFT JOIN comments reply ON reply.id = c.reply_to AND reply.post_id = c.post_id
-      LEFT JOIN users reply_user ON reply_user.id = reply.user_id WHERE c.post_id = ? ORDER BY c.id ASC`,
-      )
-      .all(post.id)
-    return c.json({ comments: attachAvatars(rows) })
+    const rows = db.prepare(`${COMMENT_SELECT} WHERE c.post_id = ? ORDER BY c.id ASC`).all(post.id)
+    return c.json({
+      comments: attachAvatars(rows).map((row) => ({ ...row, canEdit: canEditComment(row, me) })),
+    })
   })
   app.post('/api/posts/:id/comments', requireAuth, async (c) => {
     const [post, error] = postOr404(c)
     if (error) return error
     const body = await c.req.json().catch(() => ({})),
-      content = String(body.content ?? '').trim()
+      content = normalizeCommentContent(body.content)
     if (!content) return c.json({ error: '评论不能为空' }, 400)
     if (content.length > 500) return c.json({ error: '评论不超过 500 字' }, 400)
     const replyToId = body.replyToId == null || body.replyToId === '' ? null : Number(body.replyToId)
@@ -53,16 +70,34 @@ export function registerComments(app) {
       .prepare('INSERT INTO comments (post_id, user_id, reply_to, content) VALUES (?, ?, ?, ?)')
       .run(post.id, me.id, replyToId, content)
     pushComment({ commentId: Number(lastInsertRowid), postId: post.id, author: me, content, replyUserId })
-    return c.json({
-      id: Number(lastInsertRowid),
-      content,
-      user_id: me.id,
-      author: me.name,
-      reply_to: replyToId,
-      reply_author: replyAuthor,
-      avatarUrl: me.avatarUrl,
-      created_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
-    })
+    const row = readComment(post.id, Number(lastInsertRowid))
+    return c.json({ ...row, canEdit: true })
+  })
+  app.put('/api/posts/:id/comments/:cid', requireAuth, async (c) => {
+    const postId = Number(c.req.param('id')),
+      commentId = Number(c.req.param('cid'))
+    // 动态不存在、评论不存在或跨动态错配一律按「评论不存在」返回，不泄露动态是否存在。
+    const comment =
+      Number.isSafeInteger(postId) && postId > 0 && Number.isSafeInteger(commentId) && commentId > 0
+        ? readComment(postId, commentId)
+        : null
+    if (!comment) return c.json({ error: '评论不存在' }, 404)
+    const me = c.get('user')
+    if (comment.user_id !== me.id) return c.json({ error: '只能编辑自己的评论' }, 403)
+    if (!withinEditWindow(comment))
+      return c.json({ error: '评论发布超过 24 小时,不能再编辑' }, 403)
+    const body = await c.req.json().catch(() => ({})),
+      content = normalizeCommentContent(body.content)
+    if (!content) return c.json({ error: '评论不能为空' }, 400)
+    if (content.length > 500) return c.json({ error: '评论不超过 500 字' }, 400)
+    // 内容未变时不改写 updated_at，避免把仅首尾空白差异的一次保存标成「已编辑」。
+    if (content !== comment.content)
+      db.prepare("UPDATE comments SET content = ?, updated_at = datetime('now') WHERE id = ?").run(
+        content,
+        comment.id,
+      )
+    const row = readComment(postId, comment.id)
+    return c.json({ ok: true, comment: { ...row, canEdit: canEditComment(row, me) } })
   })
   app.delete('/api/posts/:id/comments/:cid', requireAuth, (c) => {
     const comment = db

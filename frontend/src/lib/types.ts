@@ -46,11 +46,16 @@ export interface Comment {
   id: number
   content: string
   created_at: string
+  // null 表示从未编辑过；非空为服务端 UTC 时间。
+  updated_at?: string | null
+  // 服务端判定：仅作者本人在 24 小时内可编辑。前端只依赖此标志控制入口显示。
+  canEdit?: boolean
   user_id: number
   reply_to: number | null
   author: string
   avatarUrl: string | null
   reply_author?: string
+  replyAvatarUrl?: string | null
   reply_content?: string
 }
 export interface Notice {

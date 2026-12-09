@@ -118,25 +118,71 @@ export function Timeline() {
   }, [page.posts])
   return (
     <>
-      <div className="journal-heading">
-        <div>
-          <h1>日常手记</h1>
-          <p className="journal-subtitle">
-            把普通的一天，留给以后再看。
-            <span className="journal-count">{total !== null ? `${total} 篇日常` : ''}</span>
-          </p>
+      {/* page-motion 只包住随页切换的正文；归档导航与回到顶部是 fixed 定位，
+          必须留在过渡层之外，动画期间的位移变换才不会给它们建立包含块。 */}
+      <div className="page-motion">
+        <div className="journal-heading">
+          <div>
+            <h1>日常手记</h1>
+            <p className="journal-subtitle">
+              把普通的一天，留给以后再看。
+              <span className="journal-count">{total !== null ? `${total} 篇日常` : ''}</span>
+            </p>
+          </div>
+          <div className="journal-heading-actions">
+            {site.user && (
+              <button
+                className="write-trigger"
+                id={JOURNAL_WRITE_ANCHOR_ID}
+                type="button"
+                onClick={(event) => compose(null, event.currentTarget)}
+              >
+                <WriteIcon />
+                <span>写日常</span>
+              </button>
+            )}
+          </div>
         </div>
-        <div className="journal-heading-actions">
-          {site.user && (
-            <button
-              className="write-trigger"
-              id={JOURNAL_WRITE_ANCHOR_ID}
-              type="button"
-              onClick={(event) => compose(null, event.currentTarget)}
-            >
-              <WriteIcon />
-              <span>写日常</span>
+        {month && (
+          <button className="btn-ghost" onClick={() => setMonth('')}>
+            回到最新
+          </button>
+        )}
+        <div className="post-list">
+          {[...groups].map(([label, posts]) => (
+            <section key={label} className="day-group" data-month={monthKey(posts[0].created_at)}>
+              <h2 className="date-divider">{label}</h2>
+              {posts.map((post) => (
+                <PostCard post={post} key={post.id} />
+              ))}
+            </section>
+          ))}
+        </div>
+        {!loading && !page.posts.length && !error && (
+          <div className="journal-empty">
+            <img src="/images/journal-cover.jpg" alt="" />
+            <h2>日常，等你落笔</h2>
+            <p>写下一句话，或者留下一张照片。</p>
+          </div>
+        )}
+        <div ref={sentinel} className="load-more" aria-live="polite">
+          {loading ? (
+            '正在读取…'
+          ) : error ? (
+            <>
+              <p role="alert">{error}</p>
+              <button className="btn-ghost" onClick={() => load(!page.posts.length)}>
+                重新加载
+              </button>
+            </>
+          ) : page.hasMore ? (
+            <button className="btn-ghost" onClick={() => load()}>
+              加载更多
             </button>
+          ) : page.posts.length ? (
+            '已经到最初的日常了'
+          ) : (
+            ''
           )}
         </div>
       </div>
@@ -148,48 +194,6 @@ export function Timeline() {
           window.scrollTo({ top: 0 })
         }}
       />
-      {month && (
-        <button className="btn-ghost" onClick={() => setMonth('')}>
-          回到最新
-        </button>
-      )}
-      <div className="post-list">
-        {[...groups].map(([label, posts]) => (
-          <section key={label} className="day-group" data-month={monthKey(posts[0].created_at)}>
-            <h2 className="date-divider">{label}</h2>
-            {posts.map((post) => (
-              <PostCard post={post} key={post.id} />
-            ))}
-          </section>
-        ))}
-      </div>
-      {!loading && !page.posts.length && !error && (
-        <div className="journal-empty">
-          <img src="/images/journal-cover.jpg" alt="" />
-          <h2>日常，等你落笔</h2>
-          <p>写下一句话，或者留下一张照片。</p>
-        </div>
-      )}
-      <div ref={sentinel} className="load-more" aria-live="polite">
-        {loading ? (
-          '正在读取…'
-        ) : error ? (
-          <>
-            <p role="alert">{error}</p>
-            <button className="btn-ghost" onClick={() => load(!page.posts.length)}>
-              重新加载
-            </button>
-          </>
-        ) : page.hasMore ? (
-          <button className="btn-ghost" onClick={() => load()}>
-            加载更多
-          </button>
-        ) : page.posts.length ? (
-          '已经到最初的日常了'
-        ) : (
-          ''
-        )}
-      </div>
       <button className="to-top" aria-label="回到顶部" onClick={() => window.scrollTo({ top: 0 })}>
         ↑
       </button>

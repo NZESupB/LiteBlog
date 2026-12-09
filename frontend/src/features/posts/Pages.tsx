@@ -35,7 +35,9 @@ function GalleryContent({ revision }: { revision: number }) {
     groups.set(month, [...(groups.get(month) || []), item])
   }
   return (
-    <>
+    // page-motion 是主标签页面过渡的落点：只包住会随页面切换的正文，
+    // 静止态不保留 transform，避免给 fixed/sticky 后代留下包含块。
+    <div className="page-motion">
       <div className="journal-heading">
         <div>
           <p className="eyebrow">OUR MOMENTS</p>
@@ -64,6 +66,6 @@ function GalleryContent({ revision }: { revision: number }) {
       ) : (
         <p className="empty-tip">还没有照片，先记下一段日常吧。</p>
       )}
-    </>
+    </div>
   )
 }

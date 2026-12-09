@@ -36,7 +36,11 @@ test('React 发布、草稿重开、图片、评论与编辑', async ({ page }) 
   await page.getByRole('button', { name: '发送', exact: true }).click()
   await expect(page.locator('.comment')).toContainText('评论流程正常')
   await page.getByRole('button', { name: '更多操作' }).first().click()
-  await page.getByRole('button', { name: '编辑', exact: true }).click()
+  // 评论也提供了「编辑」入口，这里的点击必须限定在动态自身的操作菜单内。
+  await page
+    .locator('.post-menu')
+    .getByRole('button', { name: '编辑', exact: true })
+    .click()
   await page.getByLabel('动态正文').fill('React 迁移：已编辑的日常。')
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await expect(page.locator('.composer-overlay')).toHaveCount(0)

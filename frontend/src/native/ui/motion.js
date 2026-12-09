@@ -36,6 +36,11 @@ function apply(node, values) {
   }
 }
 
+/**
+ * @param {HTMLElement} node
+ * @param {Record<string, string | number | readonly (string | number)[]>} values
+ * @param {{ duration?: number, easing?: readonly number[], initial?: Record<string, string | number>, immediate?: boolean, onComplete?: () => void, channel?: string }} [options]
+ */
 export function animateElement(node, values, { duration = motionTiming.standard, easing = motionEasing.out, initial, immediate = false, onComplete, channel = 'default' } = {}) {
   const channels = owners.get(node) || new Map()
   channels.get(channel)?.cancel('interrupted')
