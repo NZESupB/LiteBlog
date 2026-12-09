@@ -8,6 +8,7 @@ import { Avatar } from '../../components/Avatar'
 import { attachInlineInputViewport } from '../../native/composer-viewport.js'
 import { attachEmojiButton, closeEmojiPanel } from '../../native/ui/emoji-picker.js'
 import { claimCommentsEditing, registerCommentsEditor } from './editing-scope.js'
+import { enqueueCommentWrite } from './write-queue.js'
 
 // 长文编辑框最多 6 行左右（含内边距约 160px），超出后改为框内纵向滚动。
 const MAX_INPUT_HEIGHT = 160
@@ -214,8 +215,6 @@ export function Comments({
   const submission = useRef<AbortController | null>(null)
   const sessionSeq = useRef(0)
   const savingSet = useRef(new Set<number>())
-  // 每条评论一条写入队列：同一评论的在途保存必须串行，不同评论互不阻塞。
-  const writeQueues = useRef(new Map<number, Promise<unknown>>())
   const deepLinkTarget = useRef('')
   const owner = useRef({})
   const [focusVersion, setFocusVersion] = useState(0)
@@ -373,15 +372,13 @@ export function Comments({
       setEditError((current) => (current && current.token === token ? null : current))
       // 同一评论的在途写入串行化：否则后发的请求可能先落库、先发的后落库，
       // 静默把已确认的修改改回去（同一评论重开后再次保存就会遇到）。
-      const previous = writeQueues.current.get(comment.id) ?? Promise.resolve()
-      const write = previous
-        .catch(() => {})
-        .then(() =>
-          json<{ ok: boolean; comment: Comment }>(`/api/posts/${post.id}/comments/${comment.id}`, 'PUT', {
-            content,
-          }),
-        )
-      writeQueues.current.set(comment.id, write)
+      // 队列按评论 ID 记在模块级：从时间轴进入详情页会重挂载评论区，
+      // 实例内的队列看不到另一份实例的在途请求，串行就会失效。
+      const write = enqueueCommentWrite(comment.id, () =>
+        json<{ ok: boolean; comment: Comment }>(`/api/posts/${post.id}/comments/${comment.id}`, 'PUT', {
+          content,
+        }),
+      )
       try {
         const result = await write
         // 先落地服务端已确认的结果：本条正文、引用它的回复、以及「已编辑」时间。
@@ -395,7 +392,6 @@ export function Comments({
         // 错误只回给发起请求的会话：用户已经切走，就别把上一条的错误显示在新编辑框旁边。
         if (sessionSeq.current === token) setEditError({ token, message: errorMessage(cause) })
       } finally {
-        if (writeQueues.current.get(comment.id) === write) writeQueues.current.delete(comment.id)
         markSaving(token, false)
       }
     },

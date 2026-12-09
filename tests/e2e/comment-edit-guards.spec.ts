@@ -429,3 +429,74 @@ test('审查 P2 通知地址进入后，后台刷新不再抢走正在输入的�
     await page.unrouteAll({ behavior: 'wait' })
   }
 })
+
+// 时间轴的在途保存 + 进入详情页再保存同一条评论：详情页会重挂载评论区，
+// 写入队列必须跨路由保持，否则两笔 PUT 并发、先发的后落库，把第二版改回第一版。
+test('审查 P1 时间轴的慢保存与详情页的保存对同一条评论仍然串行', async ({ page }) => {
+  const thread = await createThread(page)
+  const order: string[] = []
+  let firstReleased = false
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(`**${commentUrl(thread.postId, thread.root.id)}`, async (route) => {
+    expect(route.request().method()).toBe('PUT')
+    const { content } = route.request().postDataJSON() as { content: string }
+    order.push(content)
+    if (content === '时间轴第一版') {
+      await gate
+      firstReleased = true
+      await route.continue()
+      return
+    }
+    // 详情页这一笔必须等时间轴那笔结束：首发的请求还没回来就再发一次就是缺陷本身。
+    expect(firstReleased).toBe(true)
+    await route.continue()
+  })
+  try {
+    // 1. 时间轴上直接编辑这条评论（评论区在动态卡片里常驻渲染）
+    // 动态是接口建的，只有重新加载时间轴才会出现在列表里。
+    await page.goto('/#/')
+    await page.reload()
+    const card = page.locator('article.post').filter({ has: page.locator(`#comment-${thread.root.id}`) })
+    await expect(commentRow(page, thread.root.id).locator('.comment-text')).toHaveText(thread.root.content)
+    const timelineRow = commentRow(page, thread.root.id)
+    const firstDraft = await openEditor(timelineRow)
+    await firstDraft.fill('时间轴第一版')
+    const firstAnswered = waitForWrite(page, thread.postId, 'PUT', thread.root.id)
+    await timelineRow.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(timelineRow.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
+
+    // 2. 请求还在路上时从动态的时间链接进入详情页
+    await card.locator('a.post-time').click()
+    await expect(page).toHaveURL(new RegExp(`#/post/${thread.postId}$`))
+    const detailRow = commentRow(page, thread.root.id)
+    await expect(detailRow.locator('.comment-text')).toHaveText(thread.root.content)
+    const secondDraft = await openEditor(detailRow)
+    await secondDraft.fill('详情第二版')
+    await detailRow.getByRole('button', { name: '保存', exact: true }).click()
+    await nextPaint(page)
+    expect(order).toEqual(['时间轴第一版'])
+
+    // 3. 放行旧请求，两笔都结束
+    release()
+    expect((await firstAnswered).status()).toBe(200)
+    await expect.poll(() => order.length).toBe(2)
+    expect(order).toEqual(['时间轴第一版', '详情第二版'])
+    await expectBody(detailRow, '详情第二版')
+
+    // 4. 数据库（GET）与重新进入页面都是第二版
+    const listed = (await (await page.request.get(commentUrl(thread.postId))).json()) as {
+      comments: SavedComment[]
+    }
+    expect(listed.comments.find((item) => item.id === thread.root.id)?.content).toBe('详情第二版')
+    await page.reload()
+    await expectBody(commentRow(page, thread.root.id), '详情第二版')
+    await page.goto('/#/')
+    await expectBody(commentRow(page, thread.root.id), '详情第二版')
+  } finally {
+    release()
+    await page.unrouteAll({ behavior: 'wait' })
+  }
+})
