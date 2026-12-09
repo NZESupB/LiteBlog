@@ -214,6 +214,9 @@ export function Comments({
   const submission = useRef<AbortController | null>(null)
   const sessionSeq = useRef(0)
   const savingSet = useRef(new Set<number>())
+  // 每条评论一条写入队列：同一评论的在途保存必须串行，不同评论互不阻塞。
+  const writeQueues = useRef(new Map<number, Promise<unknown>>())
+  const deepLinkTarget = useRef('')
   const owner = useRef({})
   const [focusVersion, setFocusVersion] = useState(0)
   const userId = site.user?.id
@@ -309,12 +312,20 @@ export function Comments({
   }, [showForm, closeForm])
   useEffect(() => {
     const id = new URLSearchParams(location.search).get('comment')
-    if (!id) return
-    const element = document.getElementById(`comment-${id}`)
-    if (element) {
-      element.scrollIntoView({ block: 'center' })
-      element.focus({ preventScroll: true })
+    if (!id) {
+      deepLinkTarget.current = ''
+      return
     }
+    // 只在首次定位这条通知（或目标 ID 改变）时跳转：
+    // 之后的本地 PUT 落地与后台 GET 都会重建列表，不能重复把焦点抢回被通知的评论。
+    const key = `${location.search}|${id}`
+    if (deepLinkTarget.current === key) return
+    const element = document.getElementById(`comment-${id}`)
+    // 列表还没到时先不记账，等下一次 comments 变化再试。
+    if (!element) return
+    deepLinkTarget.current = key
+    element.scrollIntoView({ block: 'center' })
+    element.focus({ preventScroll: true })
   }, [comments, location.search])
   const markSaving = useCallback((token: number, saving: boolean) => {
     if (saving) savingSet.current.add(token)
@@ -360,12 +371,19 @@ export function Comments({
       }
       markSaving(token, true)
       setEditError((current) => (current && current.token === token ? null : current))
-      try {
-        const result = await json<{ ok: boolean; comment: Comment }>(
-          `/api/posts/${post.id}/comments/${comment.id}`,
-          'PUT',
-          { content },
+      // 同一评论的在途写入串行化：否则后发的请求可能先落库、先发的后落库，
+      // 静默把已确认的修改改回去（同一评论重开后再次保存就会遇到）。
+      const previous = writeQueues.current.get(comment.id) ?? Promise.resolve()
+      const write = previous
+        .catch(() => {})
+        .then(() =>
+          json<{ ok: boolean; comment: Comment }>(`/api/posts/${post.id}/comments/${comment.id}`, 'PUT', {
+            content,
+          }),
         )
+      writeQueues.current.set(comment.id, write)
+      try {
+        const result = await write
         // 先落地服务端已确认的结果：本条正文、引用它的回复、以及「已编辑」时间。
         applySaved(comment.id, result.comment)
         // 只结束发起这次保存的会话：用户已切到别的评论、或提交后又改了草稿时保留新输入。
@@ -377,6 +395,7 @@ export function Comments({
         // 错误只回给发起请求的会话：用户已经切走，就别把上一条的错误显示在新编辑框旁边。
         if (sessionSeq.current === token) setEditError({ token, message: errorMessage(cause) })
       } finally {
+        if (writeQueues.current.get(comment.id) === write) writeQueues.current.delete(comment.id)
         markSaving(token, false)
       }
     },

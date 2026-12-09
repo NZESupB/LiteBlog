@@ -91,25 +91,36 @@ for (const [label, raw] of [
   })
 }
 
-test('EX-9 权限校验后评论被删除时编辑返回 404 而不是 500', async () => {
+test('EX-9 等待请求体期间评论被删除时编辑返回 404 而不是 500', async () => {
   const { commentId, url } = fixture()
-  const db = getDatabase()
-  const prepare = db.prepare.bind(db)
-  // 在真正写入之前把记录删掉，模拟另一个请求在读取之后、写入之前完成删除。
-  db.prepare = (sql) => {
-    if (/UPDATE comments SET content/.test(sql)) {
-      db.prepare = prepare
-      prepare('DELETE FROM comments WHERE id = ?').run(commentId)
-    }
-    return prepare(sql)
-  }
-  try {
-    const response = await send(url, { method: 'PUT', body: JSON.stringify({ content: '竞态改写' }) })
-    assert.equal(response.status, 404)
-    assert.deepEqual(await response.json(), { error: '评论不存在' })
-  } finally {
-    db.prepare = prepare
-  }
+  const encoder = new TextEncoder()
+  let releaseBody = () => {}
+  const bodyGate = new Promise((resolve) => {
+    releaseBody = resolve
+  })
+  // 慢速请求体：服务端还在读 body 时，另一条正常请求把这条评论删掉。
+  const body = new ReadableStream({
+    async start(controller) {
+      controller.enqueue(encoder.encode('{"content":'))
+      await bodyGate
+      controller.enqueue(encoder.encode('"竞态改写"}'))
+      controller.close()
+    },
+  })
+  const request = new Request(`http://localhost${url}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body,
+    duplex: 'half',
+  })
+  const pending = app.request(request)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const removed = await send(url, { method: 'DELETE' })
+  assert.equal(removed.status, 200, '删除请求本身必须成功，否则这条用例失去意义')
+  releaseBody()
+  const response = await pending
+  assert.equal(response.status, 404)
+  assert.deepEqual(await response.json(), { error: '评论不存在' })
   assert.deepEqual(stored(commentId), {})
 })
 

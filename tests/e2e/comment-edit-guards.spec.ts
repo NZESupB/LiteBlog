@@ -326,3 +326,106 @@ test('审查 P2 视口宽度变化后编辑框重新适配高度', async ({ page
   const back = await geometry(input)
   expect(Math.abs(back.height - wide.height)).toBeLessThanOrEqual(2)
 })
+
+// 同一条评论重开后再次保存：较早那次请求不能把后一次已确认的内容改回去。
+test('审查 P1 同一条评论的较早保存不能覆盖后一次已确认的保存', async ({ page }) => {
+  const thread = await createThread(page)
+  await showThread(page, thread)
+  const order: string[] = []
+  let firstReleased = false
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(`**${commentUrl(thread.postId, thread.root.id)}`, async (route) => {
+    expect(route.request().method()).toBe('PUT')
+    const { content } = route.request().postDataJSON() as { content: string }
+    order.push(content)
+    if (content === '第一版') {
+      await gate
+      firstReleased = true
+      await route.continue()
+      return
+    }
+    // 串行化：同一评论的后一次保存在前一次落地之前不允许发出。
+    expect(firstReleased).toBe(true)
+    await route.continue()
+  })
+  try {
+    const row = commentRow(page, thread.root.id)
+    const first = await openEditor(row)
+    await first.fill('第一版')
+    const firstAnswered = waitForWrite(page, thread.postId, 'PUT', thread.root.id)
+    await row.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(row.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
+
+    // 第一个请求还没到服务端就取消，然后重新编辑同一条评论
+    await row.getByRole('button', { name: '取消', exact: true }).click()
+    const second = await openEditor(row)
+    await second.fill('第二版')
+    await row.getByRole('button', { name: '保存', exact: true }).click()
+    await nextPaint(page)
+    expect(order).toEqual(['第一版'])
+
+    release()
+    expect((await firstAnswered).status()).toBe(200)
+    await expect.poll(() => order.length).toBe(2)
+    expect(order).toEqual(['第一版', '第二版'])
+    await expect(row.getByRole('textbox')).toHaveCount(0)
+    await expectBody(row, '第二版')
+    await expect(row.locator('time')).toContainText('已编辑')
+
+    // 刷新后仍然是最后一次确认的正文
+    await page.reload()
+    await expectBody(commentRow(page, thread.root.id), '第二版')
+  } finally {
+    release()
+    await page.unrouteAll({ behavior: 'wait' })
+  }
+})
+
+// 带 ?comment=A 的通知地址：首次定位要生效，但之后的本地更新与后台刷新不能抢走输入焦点。
+test('审查 P2 通知地址进入后，后台刷新不再抢走正在输入的焦点', async ({ page }) => {
+  const thread = await createThread(page)
+  await page.goto(`/#/post/${thread.postId}?comment=${thread.root.id}`)
+  const rootRow = commentRow(page, thread.root.id)
+  await expect(rootRow.locator('.comment-text')).toHaveText(thread.root.content)
+  // 首次跳转仍然把焦点送到通知指向的那条评论
+  await expect(rootRow).toBeFocused()
+
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(`**${commentUrl(thread.postId, thread.root.id)}`, async (route) => {
+    expect(route.request().method()).toBe('PUT')
+    await gate
+    await route.continue()
+  })
+  try {
+    // A 的保存在途时切到 B 并开始输入
+    const rootDraft = await openEditor(rootRow)
+    await rootDraft.fill('A 的新内容')
+    const answered = waitForWrite(page, thread.postId, 'PUT', thread.root.id)
+    await rootRow.getByRole('button', { name: '保存', exact: true }).click()
+
+    const replyRow = commentRow(page, thread.reply.id)
+    const replyDraft = await openEditor(replyRow)
+    await replyDraft.fill('B 尚在输入')
+    await expect(replyDraft).toBeFocused()
+
+    release()
+    expect((await answered).status()).toBe(200)
+    await expectBody(rootRow, 'A 的新内容')
+
+    // 焦点必须还在 B 上，继续打字与键盘保存都作用于 B
+    await expect(replyDraft).toBeFocused()
+    await expect(replyDraft).toHaveValue('B 尚在输入')
+    await page.keyboard.type('继续')
+    await expect(replyDraft).toHaveValue('B 尚在输入继续')
+    await expect(replyRow.getByRole('textbox')).toHaveCount(1)
+  } finally {
+    release()
+    await page.unrouteAll({ behavior: 'wait' })
+  }
+})

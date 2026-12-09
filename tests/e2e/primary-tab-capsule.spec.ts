@@ -76,7 +76,7 @@ test('审查 P2 连点打断时胶囊从被打断的实际位置接续，而不�
     const galleryLeft = link('#/gallery').getBoundingClientRect().left
     link('#/gallery').click()
     // 让第一段只走一部分（180ms 中的前几帧），再反向点回去
-    for (let i = 0; i < 4; i++) await frame()
+    for (let i = 0; i < 3; i++) await frame()
     const mid = capsule().getBoundingClientRect().left
     link('#/').click()
     // hash 路由的更新不是离散事件，第二段的布局副作用要等一帧才跑完
@@ -91,9 +91,11 @@ test('审查 P2 连点打断时胶囊从被打断的实际位置接续，而不�
   expect(result.nav).toHaveLength(2)
   expect(result.nav[0].duration).toBe(0.18)
   expect(result.nav[1].duration).toBe(0.18)
-  // 第二段必须从打断时的实际位置接续：既不是时间轴的目标位置，也不是相册那一段的终点
-  expect(result.nav[1].initialLeft).toBeGreaterThan(result.timelineLeft + 2)
-  expect(result.nav[1].initialLeft).toBeLessThan(result.galleryLeft - 2)
+  // 第二段的起点要接上打断时采到的位置：两者之间只允许一帧动画的推进量。
+  // 端点式起点会偏离这段滑移的整个剩余距离，容差 20px 足以区分（单段约 76px）。
+  const tolerance = 20
+  expect(Math.abs(result.nav[1].initialLeft - result.mid)).toBeLessThanOrEqual(tolerance)
+  expect(Math.abs(result.galleryLeft - result.mid)).toBeGreaterThan(tolerance)
 
   await expect(page.locator('.journal-heading h1')).toHaveText('日常手记')
   // 第二段滑移结束后要精确落在当前标签上
@@ -113,15 +115,19 @@ test('审查 P2 打断后继续点击仍然能落到当前标签，且不残留�
       for (let i = 0; i < 3; i++) await frame()
     }
     for (let i = 0; i < 30; i++) await frame()
+    const node = capsule()
     return {
-      left: capsule().getBoundingClientRect().left,
+      left: node.getBoundingClientRect().left,
       target: link('#/').getBoundingClientRect().left,
-      transform: capsule().style.transform,
-      animations: capsule().getAnimations().length,
+      // 终点允许用等价样式表达（none / 零位移矩阵），只看渲染出的位移
+      computed: getComputedStyle(node).transform,
+      animations: node.getAnimations().length,
     }
   })
   expect(Math.abs(settled.left - settled.target)).toBeLessThanOrEqual(2)
-  expect(settled.transform).toBe('translateX(0px)')
+  const translateX =
+    settled.computed === 'none' ? 0 : Number(settled.computed.split(',')[4] ?? Number.NaN)
+  expect(Math.abs(translateX)).toBeLessThanOrEqual(0.5)
   expect(settled.animations).toBe(0)
   await expect(page.locator('.journal-heading h1')).toHaveText('日常手记')
 })
