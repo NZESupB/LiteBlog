@@ -7,6 +7,7 @@ const files = [
   'media-regression',
   'runtime-regression',
   'comments-edit-regression',
+  'comments-edit-input-regression',
 ]
 for (const name of files) {
   const result = spawnSync(process.execPath, [`tests/${name}.mjs`], { stdio: 'inherit' })

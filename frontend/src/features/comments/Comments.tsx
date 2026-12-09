@@ -7,11 +7,15 @@ import { errorMessage, parseTime, type Comment, type Post } from '../../lib/type
 import { Avatar } from '../../components/Avatar'
 import { attachInlineInputViewport } from '../../native/composer-viewport.js'
 import { attachEmojiButton, closeEmojiPanel } from '../../native/ui/emoji-picker.js'
+import { claimCommentsEditing, registerCommentsEditor } from './editing-scope.js'
 
 // 长文编辑框最多 6 行左右（含内边距约 160px），超出后改为框内纵向滚动。
 const MAX_INPUT_HEIGHT = 160
 // 与 IME 组合态下的 keyCode 保持一致的兜底值。
 const IME_PROCESS_KEY = 229
+
+// 一次就地编辑会话：token 让迟到的保存结果只作用于发起它的那一次编辑。
+type EditSession = { id: number; token: number }
 
 // 随内容自动增高：先归零再按 scrollHeight 取高，最后夹到上限；长度经浏览器真实折行计算。
 function fitTextarea(node: HTMLTextAreaElement | null) {
@@ -19,6 +23,50 @@ function fitTextarea(node: HTMLTextAreaElement | null) {
   node.style.height = 'auto'
   const border = Math.max(0, node.offsetHeight - node.clientHeight)
   node.style.height = `${Math.min(node.scrollHeight + border, MAX_INPUT_HEIGHT)}px`
+}
+
+// 可用宽度变化（旋转手机、改窗口宽度）会重新折行，旧的像素高度必须重算。
+// 只比较宽度：写入高度也会触发观察回调，比较宽度才不会自反馈成死循环。
+function observeInputWidth(node: HTMLTextAreaElement, refit: () => void) {
+  let width = node.clientWidth
+  const check = () => {
+    if (!node.isConnected || !node.clientWidth) return
+    if (Math.abs(node.clientWidth - width) < 1) return
+    width = node.clientWidth
+    refit()
+  }
+  const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(check) : null
+  observer?.observe(node)
+  window.addEventListener('resize', check)
+  return () => {
+    observer?.disconnect()
+    window.removeEventListener('resize', check)
+  }
+}
+
+function isComposingKey(event: { nativeEvent: KeyboardEvent }, composing: boolean) {
+  const native = event.nativeEvent
+  return composing || native.isComposing || native.keyCode === IME_PROCESS_KEY
+}
+
+// Escape 由整个表单处理：表情面板收起后焦点回到表情按钮，第二次 Escape 不会再经过 textarea。
+function composerCancelKey(event: React.KeyboardEvent<HTMLElement>, cancel: () => void, composing: boolean) {
+  if (isComposingKey(event, composing)) return
+  if (event.key !== 'Escape') return
+  event.preventDefault()
+  cancel()
+}
+
+// 只有输入框负责提交键：Enter 换行，Ctrl/Cmd + Enter 提交。
+function composerSubmitKey(
+  event: React.KeyboardEvent<HTMLTextAreaElement>,
+  submit: () => void,
+  composing: boolean,
+) {
+  if (isComposingKey(event, composing)) return
+  if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return
+  event.preventDefault()
+  submit()
 }
 
 function formatCommentTime(createdAt: string): string {
@@ -51,42 +99,25 @@ function highlightComment(targetId: number) {
   }
 }
 
-// 统一处理发表/回复/编辑框的键盘语义：Enter 换行，Ctrl/Cmd+Enter 提交，Escape 取消。
-function composerKeyDown(
-  event: React.KeyboardEvent<HTMLTextAreaElement>,
-  actions: { submit: () => void; cancel: () => void },
-  composing: boolean,
-) {
-  const native = event.nativeEvent
-  if (composing || native.isComposing || native.keyCode === IME_PROCESS_KEY) return
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    actions.cancel()
-    return
-  }
-  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-    event.preventDefault()
-    actions.submit()
-  }
-}
-
 // 就地编辑：预填当前内容、展开即按内容适配高度并聚焦。
 function CommentEditor({
   comment,
   busy,
+  draft,
   onSave,
   onCancel,
 }: {
   comment: Comment
   busy: boolean
+  /** 输入框引用由父组件持有：保存成功后要读一次当前草稿，判断是否还有提交之后的新输入。 */
+  draft: React.RefObject<HTMLTextAreaElement | null>
   onSave: (content: string) => void
   onCancel: () => void
 }) {
-  const input = useRef<HTMLTextAreaElement>(null)
   const emoji = useRef<HTMLButtonElement>(null)
   const composing = useRef(false)
   useLayoutEffect(() => {
-    const node = input.current
+    const node = draft.current
     if (!node) return
     fitTextarea(node)
     node.focus({ preventScroll: true })
@@ -99,41 +130,44 @@ function CommentEditor({
     }
     node.addEventListener('compositionstart', start)
     node.addEventListener('compositionend', end)
+    const stopWidth = observeInputWidth(node, () => fitTextarea(node))
     return () => {
+      stopWidth()
       node.removeEventListener('compositionstart', start)
       node.removeEventListener('compositionend', end)
       composing.current = false
     }
-  }, [comment.id])
+  }, [draft])
   useEffect(() => {
-    if (!emoji.current || !input.current) return
-    const detach = attachEmojiButton(emoji.current, input.current)
+    if (!emoji.current || !draft.current) return
+    const detach = attachEmojiButton(emoji.current, draft.current)
     return () => {
       if (typeof detach === 'function') detach()
       closeEmojiPanel(true)
     }
-  }, [comment.id])
+  }, [draft])
   const submit = () => {
-    if (busy || !input.current) return
-    onSave(input.current.value)
+    if (busy || !draft.current) return
+    onSave(draft.current.value)
   }
   return (
     <form
       className="comment-form comment-edit-form"
+      onKeyDown={(event) => composerCancelKey(event, onCancel, composing.current)}
       onSubmit={(event) => {
         event.preventDefault()
         submit()
       }}
     >
       <textarea
-        ref={input}
+        ref={draft}
         className="comment-input"
         aria-label="编辑评论内容"
         defaultValue={comment.content}
         placeholder="修改这条评论…"
         maxLength={500}
         onInput={(event) => fitTextarea(event.currentTarget)}
-        onKeyDown={(event) => composerKeyDown(event, { submit, cancel: onCancel }, composing.current)}
+        onKeyDown={(event) => composerSubmitKey(event, submit, composing.current)}
       />
       <div className="comment-form-foot">
         <button ref={emoji} type="button" className="emoji-btn" aria-label="选择表情">
@@ -164,18 +198,23 @@ export function Comments({
   const { site } = useApp()
   const [comments, setComments] = useState<Comment[]>([])
   const [reply, setReply] = useState<Comment | null>(null)
-  const [editingId, setEditingId] = useState<number | null>(null)
+  const [session, setSession] = useState<EditSession | null>(null)
   const [error, setError] = useState('')
+  const [editError, setEditError] = useState<{ token: number; message: string } | null>(null)
   const [busy, setBusy] = useState(false)
-  const [saving, setSaving] = useState(false)
+  const [savingTokens, setSavingTokens] = useState<readonly number[]>([])
   const [replyOpen, setReplyOpen] = useState(false)
   const showForm = composing || replyOpen
   const form = useRef<HTMLFormElement>(null),
     input = useRef<HTMLTextAreaElement>(null),
     emoji = useRef<HTMLButtonElement>(null)
+  const draft = useRef<HTMLTextAreaElement | null>(null)
   const composingRef = useRef(false)
   const edits = useRef(0)
   const submission = useRef<AbortController | null>(null)
+  const sessionSeq = useRef(0)
+  const savingSet = useRef(new Set<number>())
+  const owner = useRef({})
   const [focusVersion, setFocusVersion] = useState(0)
   const userId = site.user?.id
   const closeForm = useCallback(() => {
@@ -191,20 +230,32 @@ export function Comments({
   }, [post.id])
   const [revision, setRevision] = useState(0)
   const location = useLocation()
+  const loadSeq = useRef(0)
   useEffect(() => {
+    // 只让最新一次读取落地：更早发出的请求不能覆盖已经确认的编辑结果。
+    const id = ++loadSeq.current
     const controller = new AbortController()
+    const current = () => id === loadSeq.current && !controller.signal.aborted
     api<{ comments: Comment[] }>(`/api/posts/${post.id}/comments`, { signal: controller.signal })
       .then(({ comments }) => {
-        if (!controller.signal.aborted) {
-          setComments(comments)
-          setError('')
-        }
+        if (!current()) return
+        setComments(comments)
+        setError('')
       })
-      .catch((error) => {
-        if (!controller.signal.aborted) setError(errorMessage(error))
+      .catch((cause) => {
+        // 后台刷新失败只提示，不丢弃已经确认的本地结果。
+        if (current()) setError(errorMessage(cause))
       })
     return () => controller.abort()
   }, [post.id, revision])
+  useEffect(() => {
+    const self = owner.current
+    return registerCommentsEditor(self, () => {
+      closeEmojiPanel(true)
+      setSession(null)
+      setEditError(null)
+    })
+  }, [])
   useEffect(() => {
     if (!showForm || !site.user || !form.current || !input.current || !emoji.current) return
     const cleanup = attachInlineInputViewport(form.current, input.current)
@@ -218,7 +269,9 @@ export function Comments({
     }
     node.addEventListener('compositionstart', start)
     node.addEventListener('compositionend', end)
+    const stopWidth = observeInputWidth(node, () => fitTextarea(node))
     return () => {
+      stopWidth()
       cleanup()
       if (typeof detach === 'function') detach()
       node.removeEventListener('compositionstart', start)
@@ -246,7 +299,6 @@ export function Comments({
         closeForm()
       }
     }
-    // Escape 交由输入框自身的键盘处理：表情面板打开时先被面板的捕获监听拦下。
     const timer = setTimeout(() => {
       document.addEventListener('click', onOutside)
     }, 0)
@@ -264,36 +316,73 @@ export function Comments({
       element.focus({ preventScroll: true })
     }
   }, [comments, location.search])
-  const startEditing = (comment: Comment) => {
-    setError('')
-    setEditingId(comment.id)
-  }
-  const cancelEditing = useCallback(() => {
-    closeEmojiPanel(true)
-    setEditingId(null)
-    setError('')
+  const markSaving = useCallback((token: number, saving: boolean) => {
+    if (saving) savingSet.current.add(token)
+    else savingSet.current.delete(token)
+    setSavingTokens([...savingSet.current])
   }, [])
-  const saveEditing = async (comment: Comment, content: string) => {
-    // 请求进行中再做任何提交都视为重复提交，直接忽略。
-    if (saving) return
-    if (!content.trim()) {
-      setError('评论不能为空')
-      return
-    }
-    setSaving(true)
+  const applySaved = useCallback((id: number, saved: Comment) => {
+    setComments((previous) =>
+      previous.map((item) => {
+        if (item.id === id) return { ...item, ...saved }
+        // 引用被编辑评论的回复：引用块内容也要立刻跟上，不能等下一次刷新。
+        if (item.reply_to === id)
+          return {
+            ...item,
+            reply_content: saved.content,
+            reply_author: saved.author ?? item.reply_author,
+            replyAvatarUrl: saved.avatarUrl ?? item.replyAvatarUrl,
+          }
+        return item
+      }),
+    )
+  }, [])
+  const startEditing = useCallback((comment: Comment) => {
+    const token = ++sessionSeq.current
     setError('')
-    try {
-      await json(`/api/posts/${post.id}/comments/${comment.id}`, 'PUT', { content })
-      setEditingId(null)
-      // 重新读取列表：父评论被编辑后，子回复的引用内容也要跟着更新。
-      setRevision((n) => n + 1)
-    } catch (cause) {
-      // 失败时保留编辑态与草稿，让用户直接重试。
-      setError(errorMessage(cause))
-    } finally {
-      setSaving(false)
-    }
-  }
+    setEditError(null)
+    setSession({ id: comment.id, token })
+    // 同一页面只保留一个编辑框：其他评论区收到后收起自己的编辑态。
+    claimCommentsEditing(owner.current)
+  }, [])
+  const cancelEditing = useCallback((token: number) => {
+    closeEmojiPanel(true)
+    setSession((current) => (current && current.token === token ? null : current))
+    setEditError((current) => (current && current.token === token ? null : current))
+  }, [])
+  const saveEditing = useCallback(
+    async (comment: Comment, token: number, content: string) => {
+      // 同一会话重复点击或重复按快捷键时不再发第二次请求。
+      if (savingSet.current.has(token)) return
+      if (!content.trim()) {
+        setEditError({ token, message: '评论不能为空' })
+        return
+      }
+      markSaving(token, true)
+      setEditError((current) => (current && current.token === token ? null : current))
+      try {
+        const result = await json<{ ok: boolean; comment: Comment }>(
+          `/api/posts/${post.id}/comments/${comment.id}`,
+          'PUT',
+          { content },
+        )
+        // 先落地服务端已确认的结果：本条正文、引用它的回复、以及「已编辑」时间。
+        applySaved(comment.id, result.comment)
+        // 只结束发起这次保存的会话：用户已切到别的评论、或提交后又改了草稿时保留新输入。
+        const node = draft.current
+        if (!node || node.value === content)
+          setSession((current) => (current && current.token === token ? null : current))
+        setRevision((n) => n + 1)
+      } catch (cause) {
+        // 错误只回给发起请求的会话：用户已经切走，就别把上一条的错误显示在新编辑框旁边。
+        if (sessionSeq.current === token) setEditError({ token, message: errorMessage(cause) })
+      } finally {
+        markSaving(token, false)
+      }
+    },
+    [post.id, markSaving, applySaved],
+  )
+  const activeError = session && editError && editError.token === session.token ? editError.message : error
   return (
     <section className="comments" aria-label="评论">
       <div className="comment-list">
@@ -317,7 +406,7 @@ export function Comments({
           })()
           const createdLabel = safeCommentDate ? safeCommentDate.toLocaleString('zh-CN') : comment.created_at
           const updatedLabel = safeUpdatedDate ? safeUpdatedDate.toLocaleString('zh-CN') : ''
-          const editing = editingId === comment.id
+          const editing = session?.id === comment.id
           return (
             <div className="comment" key={comment.id} id={`comment-${comment.id}`} tabIndex={-1}>
               <Avatar name={comment.author} url={comment.avatarUrl} className="comment-avatar" />
@@ -340,13 +429,14 @@ export function Comments({
                     {updatedLabel ? ' · 已编辑' : ''}
                   </time>
                 </div>
-                {editing ? (
+                {editing && session ? (
                   <CommentEditor
-                    key={`edit-${comment.id}`}
+                    key={`edit-${session.token}`}
                     comment={comment}
-                    busy={saving}
-                    onSave={(content) => void saveEditing(comment, content)}
-                    onCancel={cancelEditing}
+                    busy={savingTokens.includes(session.token)}
+                    draft={draft}
+                    onSave={(content) => void saveEditing(comment, session.token, content)}
+                    onCancel={() => cancelEditing(session.token)}
                   />
                 ) : (
                   <>
@@ -422,6 +512,7 @@ export function Comments({
         <form
           className="comment-form"
           ref={form}
+          onKeyDown={(event) => composerCancelKey(event, closeForm, composingRef.current)}
           onSubmit={async (event) => {
             event.preventDefault()
             const node = input.current
@@ -475,14 +566,7 @@ export function Comments({
               fitTextarea(event.currentTarget)
             }}
             onKeyDown={(event) =>
-              composerKeyDown(
-                event,
-                {
-                  submit: () => form.current?.requestSubmit(),
-                  cancel: closeForm,
-                },
-                composingRef.current,
-              )
+              composerSubmitKey(event, () => form.current?.requestSubmit(), composingRef.current)
             }
           />
           <div className="comment-form-foot">
@@ -495,9 +579,9 @@ export function Comments({
           </div>
         </form>
       )}
-      {error && (
+      {activeError && (
         <p className="form-error" role="alert">
-          {error}
+          {activeError}
         </p>
       )}
     </section>

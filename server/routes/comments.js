@@ -20,16 +20,29 @@ const COMMENT_SELECT = `SELECT c.id, c.content, c.created_at, c.updated_at, c.us
 
 // 仅作者本人、且在发布后 24 小时内可编辑；前端只依赖这个服务端标志控制入口显示。
 function canEditComment(row, me) {
-  return Boolean(me && row.user_id === me.id && withinEditWindow(row))
+  return Boolean(row && me && row.user_id === me.id && withinEditWindow(row))
 }
 
 // CRLF 统一为 LF 后去除首尾空白，保留内部换行与空格。
 const normalizeCommentContent = (value) => String(value ?? '').replace(/\r\n/g, '\n').trim()
 
+// 请求体必须是 JSON 对象。JSON null、数组与标量一律当作没有可用正文，
+// 避免解引用空值抛 500。
+async function readCommentBody(c) {
+  const raw = await c.req.json().catch(() => null)
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+}
+
+// content 必须是字符串：对象/数字按「没有正文」处理，不能写成「[object Object]」。
+const commentContent = (body) =>
+  typeof body.content === 'string' ? normalizeCommentContent(body.content) : ''
+
 function readComment(postId, commentId) {
   const row = db.prepare(`${COMMENT_SELECT} WHERE c.id = ? AND c.post_id = ?`).get(commentId, postId)
   return row ? attachAvatars([row])[0] : null
 }
+
+const postStillExists = (postId) => Boolean(db.prepare('SELECT id FROM posts WHERE id = ?').get(postId))
 
 export function registerComments(app) {
   app.get('/api/posts/:id/comments', (c) => {
@@ -46,8 +59,8 @@ export function registerComments(app) {
   app.post('/api/posts/:id/comments', requireAuth, async (c) => {
     const [post, error] = postOr404(c)
     if (error) return error
-    const body = await c.req.json().catch(() => ({})),
-      content = normalizeCommentContent(body.content)
+    const body = await readCommentBody(c),
+      content = commentContent(body)
     if (!content) return c.json({ error: '评论不能为空' }, 400)
     if (content.length > 500) return c.json({ error: '评论不超过 500 字' }, 400)
     const replyToId = body.replyToId == null || body.replyToId === '' ? null : Number(body.replyToId)
@@ -66,6 +79,8 @@ export function registerComments(app) {
       replyUserId = reply.user_id
     }
     const me = c.get('user')
+    // 读请求体期间动态可能已被删除：写入前同步确认一次，别让外键失败变成 500。
+    if (!postStillExists(post.id)) return c.json({ error: '动态不存在' }, 404)
     const { lastInsertRowid } = db
       .prepare('INSERT INTO comments (post_id, user_id, reply_to, content) VALUES (?, ?, ?, ?)')
       .run(post.id, me.id, replyToId, content)
@@ -76,6 +91,8 @@ export function registerComments(app) {
   app.put('/api/posts/:id/comments/:cid', requireAuth, async (c) => {
     const postId = Number(c.req.param('id')),
       commentId = Number(c.req.param('cid'))
+    // 先把请求体读完再读记录：之后到写入之间不再 await，评论不会被别的请求删走。
+    const body = await readCommentBody(c)
     // 动态不存在、评论不存在或跨动态错配一律按「评论不存在」返回，不泄露动态是否存在。
     const comment =
       Number.isSafeInteger(postId) && postId > 0 && Number.isSafeInteger(commentId) && commentId > 0
@@ -86,17 +103,21 @@ export function registerComments(app) {
     if (comment.user_id !== me.id) return c.json({ error: '只能编辑自己的评论' }, 403)
     if (!withinEditWindow(comment))
       return c.json({ error: '评论发布超过 24 小时,不能再编辑' }, 403)
-    const body = await c.req.json().catch(() => ({})),
-      content = normalizeCommentContent(body.content)
+    const content = commentContent(body)
     if (!content) return c.json({ error: '评论不能为空' }, 400)
     if (content.length > 500) return c.json({ error: '评论不超过 500 字' }, 400)
     // 内容未变时不改写 updated_at，避免把仅首尾空白差异的一次保存标成「已编辑」。
-    if (content !== comment.content)
-      db.prepare("UPDATE comments SET content = ?, updated_at = datetime('now') WHERE id = ?").run(
-        content,
-        comment.id,
-      )
+    if (content !== comment.content) {
+      const { changes } = db
+        .prepare(
+          "UPDATE comments SET content = ?, updated_at = datetime('now') WHERE id = ? AND post_id = ?",
+        )
+        .run(content, comment.id, postId)
+      // 权限校验之后才被删除：按约定回 404，不要给出看似成功的响应。
+      if (!changes) return c.json({ error: '评论不存在' }, 404)
+    }
     const row = readComment(postId, comment.id)
+    if (!row) return c.json({ error: '评论不存在' }, 404)
     return c.json({ ok: true, comment: { ...row, canEdit: canEditComment(row, me) } })
   })
   app.delete('/api/posts/:id/comments/:cid', requireAuth, (c) => {

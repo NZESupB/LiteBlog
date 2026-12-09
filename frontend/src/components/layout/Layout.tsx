@@ -28,10 +28,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
     sentinel = useRef<HTMLDivElement>(null)
   const segments = useRef<HTMLDivElement>(null)
   const capsule = useRef<HTMLSpanElement>(null)
-  const capsuleLeft = useRef<number | null>(null)
+  // 切换前胶囊的真实位置：被打断时新节点要接着它走，而不是从上一段的终点跳过去。
+  const capsuleAnchor = useRef<{ index: number; left: number | null } | null>(null)
   const capsuleAnimation = useRef<{
     node: HTMLSpanElement
-    animation: { finished: Promise<unknown> }
+    animation: { finished: Promise<unknown>; cancel: (status?: string) => void }
   } | null>(null)
   const [menu, setMenu] = useState<'user' | 'bell' | null>(null),
     [items, setItems] = useState<Notice[]>([])
@@ -148,31 +149,49 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const navIndex = location.pathname === '/' ? 0 : location.pathname === '/gallery' ? 1 : -1
   const navIndexRef = useRef(navIndex)
   navIndexRef.current = navIndex
+  // 换页时胶囊节点会换成新的，所以要在提交之前把旧节点的真实位置量下来：
+  // 动画被打断时（连点两个标签）新一段从当时的实际位置接续，而不是从上一段目标位置起跳。
+  const anchor = capsuleAnchor.current
+  if (!anchor || anchor.index !== navIndex) {
+    const node = capsule.current
+    capsuleAnchor.current = {
+      index: navIndex,
+      left: node && !node.hidden ? node.getBoundingClientRect().left : null,
+    }
+  }
   const placeCapsule = useCallback((animate: boolean) => {
     const container = segments.current,
       node = capsule.current
     if (!container || !node) return
+    // 旧节点（可能还在动画中）已被换下：先取消它的动画，别让游离节点继续跑。
+    const previous = capsuleAnimation.current
+    if (previous && previous.node !== node) {
+      previous.animation.cancel('interrupted')
+      capsuleAnimation.current = null
+    }
     const index = navIndexRef.current
     const links = container.querySelectorAll<HTMLElement>('a')
     const target = index < 0 ? undefined : links[index]
     // 非主标签路由、或分段导航被窄屏隐藏时，指示器直接隐藏且不保留位移。
     if (!target || !target.offsetWidth || !container.getClientRects().length) {
       node.hidden = true
-      capsuleLeft.current = null
+      capsuleAnchor.current = { index, left: null }
       node.style.transform = ''
       return
     }
     node.hidden = false
     const nextLeft = target.offsetLeft
-    const previousLeft = capsuleLeft.current
-    capsuleLeft.current = nextLeft
     node.style.width = `${target.offsetWidth}px`
     node.style.height = `${target.offsetHeight}px`
     node.style.top = `${target.offsetTop}px`
     node.style.left = `${nextLeft}px`
-    const offset = previousLeft === null ? 0 : previousLeft - nextLeft
-    // 每个标签一个全新节点，本地 Motion 不会因上一次的终值缓存而把这次滑移判成「没变化」。
+    // 起点取切换瞬间的实际位置；还没有可接续的位置（首次挂载、从非主标签进入）就直接落位。
+    const captured = capsuleAnchor.current
+    const fromLeft = captured && captured.index === index ? captured.left : null
+    capsuleAnchor.current = { index, left: null }
+    const offset = fromLeft === null ? 0 : fromLeft - container.getBoundingClientRect().left - nextLeft
     const running = capsuleAnimation.current?.node === node ? capsuleAnimation.current : null
+    // 每个标签一个全新节点，本地 Motion 不会因上一次的终值缓存而把这段滑移判成「没变化」。
     if (!animate || !offset || prefersReducedMotion() || running) {
       node.style.transform = 'translateX(0px)'
       return
