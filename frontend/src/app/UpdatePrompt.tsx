@@ -45,6 +45,8 @@ export function UpdatePrompt() {
     const failed = (event: Event) => {
       const payload = (event as Event & { payload?: unknown }).payload
       const resource = errorMessage(payload) || location.href
+      // 可选的 3D 场景由相册弹层处理失败，重载页面会丢失当前浏览位置。
+      if (/\/assets\/scene-[\w-]+\.js\b/.test(resource)) return
       // 同一缺失资源在当前标签页只自动恢复一次；持续失败交还错误边界。
       try {
         const key = 'couple-blog-preload-recovery'

@@ -1,3 +1,8 @@
+import { useCallback, useState } from 'react'
+import { Sparkles } from 'lucide-react'
+import { stopInlineVideo } from '../../native/inline-video.js'
+import { captureGallery } from './effects/gallery'
+import { PhotoEffects } from './effects/PhotoEffects'
 import { Navigate, useParams } from 'react-router-dom'
 import { useApp } from '../../app/AppProviders'
 import { useResource } from '../../lib/use-resource'
@@ -25,10 +30,12 @@ export function SinglePost() {
 export function Gallery() {
   const { site, revision } = useApp()
   if (site.privateMode && !site.user) return <Navigate to="/" replace />
-  return <GalleryContent revision={revision} />
+  return <GalleryContent key={revision} revision={revision} />
 }
 function GalleryContent({ revision }: { revision: number }) {
   const { data, error, loading } = useResource<{ images: Media[] }>('/api/gallery', revision)
+  const [session, setSession] = useState<ReturnType<typeof captureGallery> | null>(null)
+  const close = useCallback(() => setSession(null), [])
   const groups = new Map<string, Media[]>()
   for (const item of data?.images || []) {
     const month = item.created_at ? monthKey(item.created_at) : '未知日期'
@@ -38,13 +45,29 @@ function GalleryContent({ revision }: { revision: number }) {
     // page-motion 是主标签页面过渡的落点：只包住会随页面切换的正文，
     // 静止态不保留 transform，避免给 fixed/sticky 后代留下包含块。
     <div className="page-motion">
-      <div className="journal-heading">
+      <div className="journal-heading gallery-heading">
         <div>
           <p className="eyebrow">OUR MOMENTS</p>
           <h1>相册</h1>
           <p>把闪光的瞬间留在这里。</p>
         </div>
       </div>
+      {data?.images.some((item) => item.type === 'image') ? (
+        <div className="effects-entry">
+          <button
+            onClick={(event) => {
+              stopInlineVideo()
+              setSession(captureGallery(data.images, event.currentTarget))
+            }}
+          >
+            <Sparkles className="icon" />
+            照片特效
+          </button>
+        </div>
+      ) : data?.images.length ? (
+        <p className="gallery-count">当前只有视频，添加照片后可使用照片特效。</p>
+      ) : null}
+      {session && data && <PhotoEffects session={session} onClose={close} />}
       {loading ? (
         <p role="status">正在读取…</p>
       ) : error ? (
@@ -64,7 +87,7 @@ function GalleryContent({ revision }: { revision: number }) {
           ))}
         </div>
       ) : (
-        <p className="empty-tip">还没有照片，先记下一段日常吧。</p>
+        <p className="empty-tip">还没有照片，添加照片后即可使用照片特效。</p>
       )}
     </div>
   )
