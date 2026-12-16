@@ -162,8 +162,26 @@ try {
   const sw = readFileSync(path.join(root, 'dist/sw.js'), 'utf8')
   const precached = vm.runInNewContext(`${sw}\nSHELL`, { self: { addEventListener() {} } })
   assert.deepEqual([...precached].sort(), [...shellAssets].sort())
+  const chunks = JSON.parse(readFileSync(path.join(root, 'dist/.vite/manifest.json'), 'utf8'))
+  const scene = 'src/features/posts/effects/scene.ts'
+  assert.ok(chunks[scene]?.isDynamicEntry, '照片特效独立加载')
+  assert.ok(!shellAssets.includes('/' + chunks[scene].file), '照片特效入口不能预缓存')
+  const shared = new Set()
+  const effects = new Set()
+  function visit(key, files) {
+    const chunk = chunks[key]
+    if (files.has(chunk.file)) return
+    files.add(chunk.file)
+    for (const file of [...(chunk.css || []), ...(chunk.assets || [])]) files.add(file)
+    for (const child of chunk.imports || []) visit(child, files)
+    for (const child of chunk.dynamicImports || []) visit(child, child === scene ? effects : files)
+  }
+  visit('index.html', shared)
+  assert.ok(effects.has(chunks[scene].file), '相册可以动态进入特效')
   for (const name of readdirSync(path.join(root, 'dist/assets'))) {
-    assert.ok(shellAssets.includes(`/assets/${name}`), `${name} 必须预缓存`)
+    const file = `assets/${name}`
+    const onDemand = effects.has(file) && !shared.has(file)
+    assert.equal(shellAssets.includes('/' + file), !onDemand, `${name} 应${onDemand ? '按需加载' : '预缓存'}`)
   }
   console.log('通过：登录、图文发布、读取、相册、归档、私密边界、页面资源、灯箱外壳与主题。')
 } finally {
