@@ -19,26 +19,26 @@ import {
 } from 'three'
 import { photoPosition } from './positions'
 
-function paintedTexture(size, draw) {
+function paintedTexture(own, size, draw) {
   const surface = document.createElement('canvas')
   surface.width = surface.height = size
   const ctx = surface.getContext('2d')
   if (!ctx) throw new Error('无法创建缩略图画布')
   draw(ctx, size)
-  const texture = new CanvasTexture(surface)
+  const texture = own(new CanvasTexture(surface))
   texture.colorSpace = SRGBColorSpace
   return texture
 }
 
 // 星尘只在首次切入对应布局时生成，旋转时直接变换整个点云。
-function decoration(layout, dot) {
+function decoration(layout, dot, own) {
   const root = new Group()
   const tree = layout === 'tree'
   const palette = (
     tree ? ['#e4fff0', '#ffca76', '#68c697', '#ffe9b0'] : ['#d4e9ff', '#ffaaca', '#c8adff', '#6ba5ff']
   ).map((value) => new Color(value))
   function dust(count, size, opacity, position) {
-    const geometry = new BufferGeometry()
+    const geometry = own(new BufferGeometry())
     const coords = [],
       colors = []
     for (let i = 0; i < count; i++) {
@@ -50,15 +50,17 @@ function decoration(layout, dot) {
     root.add(
       new Points(
         geometry,
-        new PointsMaterial({
-          size,
-          opacity,
-          vertexColors: true,
-          map: dot,
-          transparent: true,
-          depthWrite: false,
-          blending: AdditiveBlending,
-        }),
+        own(
+          new PointsMaterial({
+            size,
+            opacity,
+            vertexColors: true,
+            map: dot,
+            transparent: true,
+            depthWrite: false,
+            blending: AdditiveBlending,
+          }),
+        ),
       ),
     )
   }
@@ -103,14 +105,53 @@ export function createRenderer(canvas) {
   const context = canvas.getContext('webgl2', { alpha: true, antialias: true })
   if (!context) throw new Error('当前浏览器或设备不支持 WebGL 2，请返回相册或开启硬件加速后重试。')
 
+  // 获取时就登记，构造中断和正常退出走同一条释放路径。先释放场景，再释放渲染器和上下文。
+  const resources = new Set()
+  function own(resource) {
+    resources.add(resource)
+    return resource
+  }
+  function release(resource) {
+    if (resources.delete(resource)) resource.dispose()
+  }
+  function dispose() {
+    const errors = []
+    for (const resource of [...resources].reverse()) {
+      try {
+        release(resource)
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, '释放照片渲染资源失败')
+  }
+  own({
+    dispose() {
+      if (!context.isContextLost()) context.getExtension('WEBGL_lose_context')?.loseContext()
+    },
+  })
+  try {
+    const renderer = own(new WebGLRenderer({ canvas, context, alpha: true, antialias: true }))
+    return { ...buildScene(canvas, renderer, own, release), dispose }
+  } catch (error) {
+    try {
+      dispose()
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], error.message, { cause: error })
+    }
+    throw error
+  }
+}
+
+function buildScene(canvas, renderer, own, release) {
   const scene = new Scene()
   const camera = new PerspectiveCamera(30, 1, 0.1, 80)
   camera.position.z = 17
   const ray = new Raycaster()
-  const plane = new PlaneGeometry()
-  const frame = new MeshBasicMaterial({ color: 0xffcd6d })
+  const plane = own(new PlaneGeometry())
+  const frame = own(new MeshBasicMaterial({ color: 0xffcd6d }))
   const focus = new Mesh(plane, frame)
-  const dot = paintedTexture(64, (ctx) => {
+  const dot = paintedTexture(own, 64, (ctx) => {
     const glow = ctx.createRadialGradient(32, 32, 0, 32, 32, 32)
     glow.addColorStop(0, '#fff')
     glow.addColorStop(0.22, '#fffe')
@@ -119,7 +160,7 @@ export function createRenderer(canvas) {
     ctx.fillStyle = glow
     ctx.fillRect(0, 0, 64, 64)
   })
-  const star = paintedTexture(256, (ctx) => {
+  const star = paintedTexture(own, 256, (ctx) => {
     ctx.translate(128, 128)
     ctx.shadowColor = '#ffab2b'
     ctx.shadowBlur = 30
@@ -131,17 +172,16 @@ export function createRenderer(canvas) {
     ctx.fill()
     ctx.fill()
   })
-  const crown = new Mesh(plane, new MeshBasicMaterial({ map: star, transparent: true }))
+  const crown = new Mesh(plane, own(new MeshBasicMaterial({ map: star, transparent: true })))
   crown.position.y = 3.78
   crown.scale.setScalar(1.34)
-  const background = new BufferGeometry()
+  const background = own(new BufferGeometry())
   const stars = Array.from({ length: 3600 }, (_, i) => (i % 3 === 2 ? -8 : (Math.random() - 0.5) * 36))
   background.setAttribute('position', new Float32BufferAttribute(stars, 3))
   const sky = new Points(
     background,
-    new PointsMaterial({ size: 0.09, map: dot, transparent: true, opacity: 0.72 }),
+    own(new PointsMaterial({ size: 0.09, map: dot, transparent: true, opacity: 0.72 })),
   )
-  const renderer = new WebGLRenderer({ canvas, context, alpha: true, antialias: true })
   const orbit = new Group()
   scene.add(sky, orbit, focus, crown)
   const clouds = {}
@@ -151,8 +191,8 @@ export function createRenderer(canvas) {
 
   function clearPhotos() {
     for (const photo of photos) {
-      photo.material.map?.dispose()
-      photo.material.dispose()
+      release(photo.material.map)
+      release(photo.material)
       scene.remove(photo)
     }
     photos = []
@@ -160,7 +200,7 @@ export function createRenderer(canvas) {
   function reset(count) {
     clearPhotos()
     for (let index = 0; index < count; index++) {
-      const photo = new Mesh(plane, new MeshBasicMaterial({ color: 0x53706e }))
+      const photo = new Mesh(plane, own(new MeshBasicMaterial({ color: 0x53706e })))
       photo.userData.index = index
       photos.push(photo)
       scene.add(photo)
@@ -168,7 +208,7 @@ export function createRenderer(canvas) {
   }
   function thumbnail(index, image) {
     const material = photos[index].material
-    const texture = paintedTexture(256, (ctx, size) => {
+    const texture = paintedTexture(own, 256, (ctx, size) => {
       ctx.fillStyle = '#fff8e9'
       ctx.fillRect(0, 0, size, size)
       if (!image) {
@@ -181,7 +221,7 @@ export function createRenderer(canvas) {
       const side = Math.min(image.width, image.height)
       ctx.drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, 9, 9, 238, 238)
     })
-    material.map?.dispose()
+    release(material.map)
     material.map = texture
     material.needsUpdate = true
   }
@@ -210,7 +250,7 @@ export function createRenderer(canvas) {
     camera.fov = (Math.atan(extent / 34) * 360) / Math.PI
     camera.updateProjectionMatrix()
     crown.visible = tree
-    const cloud = (clouds[layout] ??= decoration(layout, dot))
+    const cloud = (clouds[layout] ??= decoration(layout, dot, own))
     if (orbit.children[0] !== cloud) orbit.clear().add(cloud)
     orbit.rotation.set(tree ? 0.09 : 0.65, angle, tree ? 0 : portrait ? 1.32 : 0.33, 'ZXY')
     const size = (tree ? 1.08 : 1.28) * Math.min(1.75, Math.sqrt(36 / photos.length))
@@ -241,17 +281,5 @@ export function createRenderer(canvas) {
     )
     return ray.intersectObjects(photos, false)[0]?.object.userData.index ?? -1
   }
-  function dispose() {
-    clearPhotos()
-    for (const cloud of Object.values(clouds))
-      cloud.traverse((node) => {
-        node.geometry?.dispose()
-        node.material?.dispose()
-      })
-    for (const resource of [background, sky.material, plane, frame, crown.material, star, dot])
-      resource.dispose()
-    renderer.dispose()
-    if (!context.isContextLost()) context.getExtension('WEBGL_lose_context')?.loseContext()
-  }
-  return { reset, thumbnail, draw, hit, dispose }
+  return { reset, thumbnail, draw, hit }
 }

@@ -56,8 +56,10 @@ function GalleryContent({ revision }: { revision: number }) {
         <div className="effects-entry">
           <button
             onClick={(event) => {
+              // 行内视频收起会改变上方行高，先记录当前照片及其视口位置。
+              const current = captureGallery(data.images, event.currentTarget)
               stopInlineVideo()
-              setSession(captureGallery(data.images, event.currentTarget))
+              setSession(current)
             }}
           >
             <Sparkles className="icon" />

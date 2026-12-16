@@ -12,12 +12,26 @@ interface Actions {
   fail: (message: string) => void
 }
 
+// createImageBitmap 无法中止。旧场景释放位图后才把名额交给新场景，避免重进时并行解码翻倍。
+type Load = { signal: AbortSignal; run: () => Promise<void> }
+const pending = new Set<Load>()
+let workers = 0
+async function loadNext() {
+  workers++
+  try {
+    for (const task of pending) {
+      pending.delete(task)
+      if (!task.signal.aborted) await task.run()
+    }
+  } finally {
+    workers--
+  }
+}
+
 export function createScene(host: HTMLElement, actions: Actions) {
   const canvas = document.createElement('canvas')
   canvas.tabIndex = 0
   canvas.setAttribute('role', 'group')
-  const view = createRenderer(canvas)
-  host.appendChild(canvas)
   const listeners = new AbortController()
   const { signal } = listeners
   const angles = { tree: 0, galaxy: 0 }
@@ -30,6 +44,7 @@ export function createScene(host: HTMLElement, actions: Actions) {
   let rotating = false
   let drag: { id: number; x: number; y: number; angle: number; moved: boolean } | null = null
   const failed = new Set<number>()
+  let pendingTap = -1
 
   function requestDraw() {
     if (!frame && !document.hidden && !signal.aborted && photos.length) frame = requestAnimationFrame(draw)
@@ -68,139 +83,156 @@ export function createScene(host: HTMLElement, actions: Actions) {
     select(index)
     actions.preview(photos, index, canvas)
   }
-  const resize = new ResizeObserver(requestDraw)
-  resize.observe(host)
-  document.addEventListener(
-    'visibilitychange',
-    () => {
-      drag = null
-      last = 0
-      cancelAnimationFrame(frame)
-      frame = 0
-      requestDraw()
-    },
-    { signal },
-  )
-  canvas.addEventListener('webglcontextlost', () => actions.fail('3D 渲染连接已中断，请重试或返回相册。'), {
-    signal,
-  })
-  window.addEventListener(
-    'pointerdown',
-    (event) => {
-      if (!event.isPrimary || drag) {
-        drag = null
-        return
-      }
-      if (event.target !== canvas || event.button !== 0) return
-      canvas.setPointerCapture(event.pointerId)
-      spin(false)
-      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, angle: angles[layout], moved: false }
-    },
-    { signal, capture: true },
-  )
-  canvas.addEventListener(
-    'pointermove',
-    (event) => {
-      if (!drag) {
-        if (event.pointerType === 'mouse' && !rotating) {
-          const index = view.hit(event.clientX, event.clientY)
-          if (index !== selected) select(index)
+  function cancelGesture() {
+    drag = null
+    pendingTap = -1
+  }
+  function listen() {
+    document.addEventListener(
+      'visibilitychange',
+      () => {
+        cancelGesture()
+        last = 0
+        cancelAnimationFrame(frame)
+        frame = 0
+        requestDraw()
+      },
+      { signal },
+    )
+    canvas.addEventListener('webglcontextlost', () => actions.fail('3D 渲染连接已中断，请重试或返回相册。'), {
+      signal,
+    })
+    window.addEventListener(
+      'pointerdown',
+      (event) => {
+        pendingTap = -1
+        if (!event.isPrimary || drag) {
+          drag = null
+          return
         }
-        return
-      }
-      if (drag.id !== event.pointerId) return
-      const dx = event.clientX - drag.x
-      if (!drag.moved && Math.hypot(dx, event.clientY - drag.y) < 7) return
-      if (!drag.moved && Math.abs(dx) < Math.abs(event.clientY - drag.y)) {
-        drag = null
-        return
-      }
-      drag.moved = true
-      angles[layout] = drag.angle + (dx * 5) / Math.min(800, canvas.clientWidth)
-      if (selected !== -1) select(-1)
-      requestDraw()
-    },
-    { signal },
-  )
-  canvas.addEventListener(
-    'pointerup',
-    (event) => {
-      if (drag?.id !== event.pointerId) return
-      const tap = !drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 7
-      drag = null
-      if (tap) preview(view.hit(event.clientX, event.clientY))
-    },
-    { signal },
-  )
-  for (const type of ['lostpointercapture', 'pointercancel'])
+        if (event.target !== canvas || event.button !== 0) return
+        canvas.setPointerCapture(event.pointerId)
+        spin(false)
+        drag = {
+          id: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          angle: angles[layout],
+          moved: false,
+        }
+      },
+      { signal, capture: true },
+    )
     canvas.addEventListener(
-      type,
+      'pointermove',
+      (event) => {
+        if (!drag) {
+          if (event.pointerType === 'mouse' && !rotating) {
+            const index = view.hit(event.clientX, event.clientY)
+            if (index !== selected) select(index)
+          }
+          return
+        }
+        if (drag.id !== event.pointerId) return
+        const dx = event.clientX - drag.x
+        if (!drag.moved && Math.hypot(dx, event.clientY - drag.y) < 7) return
+        if (!drag.moved && Math.abs(dx) < Math.abs(event.clientY - drag.y)) {
+          drag = null
+          return
+        }
+        drag.moved = true
+        angles[layout] = drag.angle + (dx * 5) / Math.min(800, canvas.clientWidth)
+        if (selected !== -1) select(-1)
+        requestDraw()
+      },
+      { signal },
+    )
+    canvas.addEventListener(
+      'pointerup',
+      (event) => {
+        if (drag?.id !== event.pointerId) return
+        const tap = !drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 7
+        drag = null
+        // 触屏抬手之后浏览器还会合成 click。此时只记录命中，避免该次点击落在刚打开的灯箱背景上。
+        if (tap) pendingTap = view.hit(event.clientX, event.clientY)
+      },
+      { signal },
+    )
+    canvas.addEventListener(
+      'click',
+      () => {
+        const index = pendingTap
+        pendingTap = -1
+        if (index >= 0) preview(index)
+      },
+      { signal },
+    )
+    canvas.addEventListener('pointercancel', cancelGesture, { signal })
+    canvas.addEventListener(
+      'lostpointercapture',
       () => {
         drag = null
       },
       { signal },
     )
-  canvas.addEventListener(
-    'pointerleave',
-    () => {
-      if (!drag) select(-1)
-    },
-    { signal },
-  )
-  canvas.addEventListener(
-    'keydown',
-    (event) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault()
-        event.stopPropagation()
-        preview(Math.max(0, selected))
-      }
-      if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return
-      event.preventDefault()
-      spin(false)
-      const next = event.key === 'ArrowRight' ? selected + 1 : (selected < 0 ? 0 : selected) - 1
-      select((next + photos.length) % photos.length)
-      angles[layout] = -photoPosition(layout, selected, photos.length).angle
-    },
-    { signal },
-  )
-
-  // 只保留本组缩略图。解码本身不能中止，换组后仍会关闭迟到的位图。
-  const queue: number[] = []
-  let workers = 0
-  async function load() {
-    workers++
-    try {
-      while (queue.length && !signal.aborted) {
-        const index = queue.shift()!
-        const current = batch.signal
-        let bitmap: ImageBitmap | undefined
-        try {
-          const response = await fetch(photos[index].url, { signal: current })
-          if (!response.ok) throw new Error(`HTTP ${response.status}`)
-          const blob = await response.blob()
-          if (current.aborted) continue
-          bitmap = await createImageBitmap(blob)
-          if (!current.aborted) view.thumbnail(index, bitmap)
-        } catch {
-          if (current.aborted) continue
-          failed.add(index)
-          actions.failed(failed.size)
-          view.thumbnail(index, null)
-        } finally {
-          bitmap?.close()
+    canvas.addEventListener(
+      'pointerleave',
+      () => {
+        if (!drag) select(-1)
+      },
+      { signal },
+    )
+    canvas.addEventListener(
+      'keydown',
+      (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          event.stopPropagation()
+          preview(Math.max(0, selected))
         }
-        if (!current.aborted) requestDraw()
+        if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return
+        event.preventDefault()
+        spin(false)
+        const next = event.key === 'ArrowRight' ? selected + 1 : (selected < 0 ? 0 : selected) - 1
+        select((next + photos.length) % photos.length)
+        angles[layout] = -photoPosition(layout, selected, photos.length).angle
+      },
+      { signal },
+    )
+  }
+
+  function abortBatch() {
+    batch.abort()
+    for (const task of pending) if (task.signal === batch.signal) pending.delete(task)
+  }
+  async function load(index: number, current: AbortSignal) {
+    let bitmap: ImageBitmap | undefined
+    try {
+      try {
+        const response = await fetch(photos[index].url, { signal: current })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const blob = await response.blob()
+        if (current.aborted) return
+        bitmap = await createImageBitmap(blob)
+      } catch {
+        if (current.aborted) return
+        failed.add(index)
+        actions.failed(failed.size)
+      }
+      if (!current.aborted) {
+        view.thumbnail(index, bitmap ?? null)
+        requestDraw()
       }
     } catch (error) {
       actions.fail(`缩略图处理失败。${errorMessage(error)}`)
     } finally {
-      workers--
+      bitmap?.close()
     }
   }
   function enqueue(indices: number[]) {
-    queue.push(...indices)
-    while (workers < 3 && queue.length) void load()
+    const current = batch.signal
+    for (const index of indices) pending.add({ signal: current, run: () => load(index, current) })
+    while (workers < 3 && pending.size) void loadNext()
   }
   function retry() {
     const indices = [...failed]
@@ -210,10 +242,9 @@ export function createScene(host: HTMLElement, actions: Actions) {
   }
   function show(items: Media[]) {
     spin(false)
-    drag = null
-    batch.abort()
+    cancelGesture()
+    abortBatch()
     batch = new AbortController()
-    queue.length = 0
     failed.clear()
     actions.failed(0)
     photos = items
@@ -228,19 +259,37 @@ export function createScene(host: HTMLElement, actions: Actions) {
   function switchLayout(next: Layout) {
     if (next === layout) return
     spin(false)
-    drag = null
+    cancelGesture()
     layout = next
     select(-1)
   }
+  const view = createRenderer(canvas)
+  let resize: ResizeObserver | undefined
   function dispose() {
+    if (signal.aborted) return
     listeners.abort()
-    batch.abort()
-    queue.length = 0
+    abortBatch()
     photos = []
-    resize.disconnect()
     cancelAnimationFrame(frame)
-    view.dispose()
     canvas.remove()
+    try {
+      resize?.disconnect()
+    } finally {
+      view.dispose()
+    }
   }
-  return { show, switchLayout, spin, dispose, retry }
+  try {
+    host.appendChild(canvas)
+    listen()
+    resize = new ResizeObserver(requestDraw)
+    resize.observe(host)
+    return { show, switchLayout, spin, dispose, retry }
+  } catch (error) {
+    try {
+      dispose()
+    } catch (cleanupError) {
+      console.error('清理照片特效失败', cleanupError)
+    }
+    throw error
+  }
 }

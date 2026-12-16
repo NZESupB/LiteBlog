@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { captureGallery } from '../../frontend/src/features/posts/effects/gallery'
 import { photoPosition } from '../../frontend/src/features/posts/effects/positions'
@@ -114,21 +115,108 @@ describe('特效生命周期', () => {
       canvas.dispatchEvent(
         new PointerEvent(type, { pointerId: id, clientX: x, isPrimary: id === 1, bubbles: true }),
       )
+    const finish = () => {
+      pointer('pointerup')
+      pointer('lostpointercapture')
+      pointer('click')
+    }
     pointer('pointerdown')
     pointer('pointermove', 83)
-    pointer('pointerup')
+    finish()
     pointer('pointerdown')
     pointer('pointercancel')
-    pointer('pointerup')
+    finish()
     pointer('pointerdown')
     pointer('pointerdown', 50, 2)
-    pointer('pointerup')
+    finish()
+    view.hit.mockReturnValueOnce(-1)
+    pointer('pointerdown')
+    finish()
+    for (const change of [() => scene.show(list), () => scene.switchLayout('galaxy')]) {
+      pointer('pointerdown')
+      pointer('pointerup')
+      change()
+      pointer('click')
+    }
     expect(actions.preview).not.toHaveBeenCalled()
     scene.spin(true)
     pointer('pointerdown')
-    pointer('pointerup')
+    finish()
+    pointer('click')
     expect(actions.spinning).toHaveBeenLastCalledWith(false)
     expect(actions.preview).toHaveBeenCalledExactlyOnceWith(list, 0, canvas)
+  })
+  it('触屏的合成点击只打开一次真实灯箱，慢图加载后仍可见，下一次点背景关闭', async () => {
+    const shell = new DOMParser().parseFromString(readFileSync('frontend/index.html', 'utf8'), 'text/html')
+    const box = shell.querySelector<HTMLDialogElement>('#lightbox')!
+    // jsdom 没有原生 top layer，模拟浏览器的两个 dialog 方法。
+    box.showModal = () => {
+      box.open = true
+    }
+    box.close = () => {
+      box.open = false
+    }
+    document.body.append(box)
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    vi.stubGlobal('scrollTo', vi.fn())
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+    const images: HTMLImageElement[] = []
+    vi.stubGlobal(
+      'Image',
+      class {
+        constructor() {
+          const img = document.createElement('img')
+          img.decode = async () => {}
+          images.push(img)
+          return img
+        }
+      },
+    )
+    const { openLightbox } = await import('../../frontend/src/native/lightbox.js')
+    actions.preview.mockImplementation(openLightbox)
+    const stage = box.querySelector('#lightboxStage')!
+    const event = (node: Element, type: string) =>
+      node.dispatchEvent(
+        new PointerEvent(type, {
+          pointerType: 'touch',
+          pointerId: 1,
+          isPrimary: true,
+          bubbles: true,
+          clientX: 232,
+          clientY: 410,
+        }),
+      )
+    const list = photos(36)
+    scene.show(list)
+    for (const [layout, index] of [
+      ['tree', 11],
+      ['galaxy', 30],
+    ] as const) {
+      scene.switchLayout(layout)
+      view.hit.mockReturnValueOnce(index)
+      images.length = 0
+      actions.preview.mockClear()
+      event(canvas, 'pointerdown')
+      event(canvas, 'pointerup')
+      event(canvas, 'lostpointercapture')
+      event(canvas, 'pointerleave')
+      // 慢图尚未显示，若提前打开，浏览器会把同一次点击交给上层背景。
+      event(box.open ? stage : canvas, 'click')
+      expect(box.open).toBe(true)
+      expect(box.querySelector('#lightboxImg')?.hasAttribute('hidden')).toBe(true)
+      images[0].dispatchEvent(new Event('load'))
+      await vi.waitFor(() =>
+        expect(box.querySelector('#lightboxImg')?.getAttribute('src')).toBe(list[index].url),
+      )
+      expect(box.open).toBe(true)
+      expect(box.querySelector('#lightboxImg')?.hasAttribute('hidden')).toBe(false)
+      expect(actions.preview).toHaveBeenCalledOnce()
+      for (const type of ['pointerdown', 'pointerup', 'click']) event(stage, type)
+      expect(box.open).toBe(false)
+      expect(document.activeElement).toBe(canvas)
+    }
+    actions.preview.mockReset()
   })
   it('失败占位只重试缺图', async () => {
     vi.mocked(fetch).mockRejectedValueOnce(new Error('断网'))
@@ -158,5 +246,47 @@ describe('特效生命周期', () => {
     expect(cancelAnimationFrame).toHaveBeenCalledWith(42)
     expect(view.dispose).toHaveBeenCalledOnce()
     expect(canvas.isConnected).toBe(false)
+  })
+  it('观察器初始化连续三次失败都清理已绑定的资源，之后可正常进入退出', () => {
+    scene.dispose()
+    const error = new Error('模拟观察器初始化失败')
+    const observe = vi.spyOn(ResizeObserver.prototype, 'observe')
+    for (let i = 1; i <= 3; i++) {
+      let orphan: HTMLCanvasElement
+      observe.mockImplementationOnce(() => {
+        orphan = document.querySelector('canvas')!
+        throw error
+      })
+      expect(() => createScene(document.body, actions)).toThrow(error)
+      expect(document.querySelectorAll('canvas')).toHaveLength(0)
+      expect(view.dispose).toHaveBeenCalledTimes(i + 1)
+      expect(disconnect).toHaveBeenCalledTimes(i + 1)
+      orphan!.dispatchEvent(new Event('webglcontextlost'))
+      expect(actions.fail).not.toHaveBeenCalled()
+    }
+    const next = createScene(document.body, actions)
+    next.show(photos(1))
+    next.dispose()
+    expect(view.dispose).toHaveBeenCalledTimes(5)
+    expect(document.querySelector('canvas')).toBeNull()
+  })
+  it('旧场景有三张图解码未完成，快速重进共享并发上限并跳过已卸载的场景', async () => {
+    const slow = Promise.withResolvers<ImageBitmap>()
+    for (let i = 0; i < 3; i++) vi.mocked(createImageBitmap).mockReturnValueOnce(slow.promise)
+    scene.show(photos(36))
+    await vi.waitFor(() => expect(createImageBitmap).toHaveBeenCalledTimes(3))
+    scene.dispose()
+    const skipped = createScene(document.body, actions)
+    skipped.show(photos(36))
+    skipped.dispose()
+    const next = createScene(document.body, actions)
+    next.show(photos(5))
+    expect(fetch).toHaveBeenCalledTimes(3)
+    slow.resolve({ close, width: 4096, height: 3072 })
+    await vi.waitFor(() => expect(view.thumbnail).toHaveBeenCalledTimes(5))
+    expect(fetch).toHaveBeenCalledTimes(8)
+    expect(close).toHaveBeenCalledTimes(8)
+    expect(view.thumbnail.mock.calls.every(([, bitmap]) => bitmap.width !== 4096)).toBe(true)
+    next.dispose()
   })
 })
