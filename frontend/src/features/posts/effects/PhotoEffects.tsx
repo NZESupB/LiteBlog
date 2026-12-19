@@ -15,7 +15,7 @@ export function PhotoEffects({ session, onClose }: { session: Session; onClose: 
   const scene = useRef<Scene | null>(null)
   const [layout, setLayout] = useState<Layout>('tree')
   const [start, setStart] = useState(session.start)
-  const [spinning, setSpinning] = useState(false)
+  const [spinning, setSpinning] = useState(() => !matchMedia('(prefers-reduced-motion: reduce)').matches)
   const [reduced, setReduced] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -43,10 +43,11 @@ export function PhotoEffects({ session, onClose }: { session: Session; onClose: 
 
   useEffect(() => {
     let active = true
+    const autoSpin = !matchMedia('(prefers-reduced-motion: reduce)').matches
     setError('')
     setReady(false)
     setFailed(0)
-    setSpinning(false)
+    setSpinning(autoSpin)
     const fail = (message: string) => {
       if (!active) return
       scene.current?.dispose()
@@ -58,12 +59,24 @@ export function PhotoEffects({ session, onClose }: { session: Session; onClose: 
       (module) => {
         if (!active) return
         try {
-          scene.current = module.createScene(host.current!, {
-            fail,
-            failed: setFailed,
-            spinning: setSpinning,
-            preview: (items, index, canvas) => openLightbox(items, index, canvas),
-          })
+          scene.current = module.createScene(
+            host.current!,
+            {
+              fail,
+              failed: setFailed,
+              spinning: setSpinning,
+              preview: (items, index, context) =>
+                openLightbox(items, index, context.canvas, {
+                  motionPreset: 'effects',
+                  getOriginRect: context.getOriginRect,
+                  onOpenStart: context.onOpenStart,
+                  onOpenSettled: context.onOpenSettled,
+                  onCloseStart: context.onCloseStart,
+                  onCloseFinish: context.onCloseFinish,
+                }),
+            },
+            { autoSpin },
+          )
           setReady(true)
         } catch (reason) {
           fail(`无法开启照片特效。${reason instanceof Error ? reason.message : String(reason)}`)

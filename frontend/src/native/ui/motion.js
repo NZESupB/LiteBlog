@@ -6,6 +6,11 @@ let preference
 export const motionEasing = Object.freeze({
   out: Object.freeze([0.23, 1, 0.32, 1]),
   move: Object.freeze([0.77, 0, 0.175, 1]),
+  expand: Object.freeze([0.22, 1.24, 0.36, 1]),
+  fadeInFast: Object.freeze([0.2, 0, 0, 1]),
+  collapse: Object.freeze([0.36, -0.18, 0.28, 1]),
+  fadeOutLate: Object.freeze([0.7, 0, 1, 1]),
+  collapseBackdrop: Object.freeze([0.4, 0, 1, 1]),
 })
 // 毫秒。CSS 侧对应 --ease-out / --dur-fast（public/style.css :root）。
 // 声明为数值字典：默认参数取自这里，否则类型推断会把参数收窄成某个具体数字。
@@ -14,6 +19,7 @@ export const motionTiming = Object.freeze({
   standard: 220, dialog: 260,
   press: 100, release: 160, selection: 180, content: 160,
   imageOpen: 260, imageClose: 220, imageOut: 100, imageIn: 160,
+  effectsOpen: 380, effectsOpenFade: 180, effectsClose: 280, effectsBackdrop: 240,
   backdrop: 180, settings: 220, popover: 180, headerWrite: 240,
 })
 const cssEasing = (points) => `cubic-bezier(${points.join(', ')})`
