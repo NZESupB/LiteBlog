@@ -10,6 +10,7 @@ const view = vi.hoisted(() => ({
   thumbnail: vi.fn(),
   draw: vi.fn(),
   hit: vi.fn(() => 0),
+  resize: vi.fn(),
   dispose: vi.fn(),
 }))
 vi.mock('../../frontend/src/features/posts/effects/renderer.js', () => ({ createRenderer: () => view }))
@@ -58,10 +59,14 @@ describe('特效生命周期', () => {
   let scene: ReturnType<typeof createScene>
   let canvas: HTMLCanvasElement
   let draw: FrameRequestCallback
+  let resized: ResizeObserverCallback
   beforeEach(() => {
     vi.stubGlobal(
       'ResizeObserver',
       class {
+        constructor(callback: ResizeObserverCallback) {
+          resized = callback
+        }
         observe() {}
         disconnect = disconnect
       },
@@ -80,8 +85,9 @@ describe('特效生命周期', () => {
     )
     vi.stubGlobal(
       'createImageBitmap',
-      vi.fn(async () => ({ close })),
+      vi.fn(async (source) => ({ close, width: 256, height: source instanceof Blob ? 192 : 256 })),
     )
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as never)
     scene = createScene(document.body, actions)
     canvas = document.querySelector('canvas')!
     canvas.setPointerCapture = vi.fn()
@@ -227,6 +233,109 @@ describe('特效生命周期', () => {
     await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(2))
     expect(fetch).toHaveBeenCalledTimes(3)
     expect(actions.failed).toHaveBeenLastCalledWith(0)
+  })
+  it('以降采样参数解码并缓存方形缩略图，换组返回时不再请求或解码', async () => {
+    const original = { width: 512, height: 384, close: vi.fn() }
+    const thumbnail = { width: 256, height: 256, close: vi.fn() }
+    vi.mocked(createImageBitmap).mockResolvedValueOnce(original).mockResolvedValueOnce(thumbnail)
+    const first = photos(1)
+    scene.show(first)
+    await vi.waitFor(() => expect(view.thumbnail).toHaveBeenCalledWith(0, thumbnail))
+    expect(createImageBitmap).toHaveBeenNthCalledWith(1, expect.any(Blob), {
+      resizeWidth: 512,
+      resizeQuality: 'medium',
+    })
+    const surface = vi.mocked(createImageBitmap).mock.calls[1][0] as HTMLCanvasElement
+    expect(surface.width).toBe(256)
+    expect(surface.height).toBe(256)
+    expect(surface.getContext('2d')!.drawImage).toHaveBeenCalledWith(
+      original,
+      64,
+      0,
+      384,
+      384,
+      0,
+      0,
+      256,
+      256,
+    )
+    expect(original.close).toHaveBeenCalledOnce()
+    expect(thumbnail.close).not.toHaveBeenCalled()
+    scene.show([{ ...first[0], url: '/uploads/other.png' }])
+    await vi.waitFor(() => expect(view.thumbnail).toHaveBeenCalledTimes(2))
+    scene.show(first)
+    await vi.waitFor(() => expect(view.thumbnail).toHaveBeenCalledTimes(3))
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(createImageBitmap).toHaveBeenCalledTimes(4)
+    expect(view.thumbnail).toHaveBeenLastCalledWith(0, thumbnail)
+    scene.dispose()
+    expect(thumbnail.close).toHaveBeenCalledOnce()
+  })
+  it('缓存保留最近72张并关闭淘汰项，退出释放其余缩略图', async () => {
+    const snapshots: Array<{ close: ReturnType<typeof vi.fn>; width: number; height: number }> = []
+    vi.mocked(createImageBitmap).mockImplementation(async (source) => {
+      const bitmap = { close: vi.fn(), width: 256, height: 256 }
+      if (!(source instanceof Blob)) snapshots.push(bitmap)
+      return bitmap
+    })
+    const batches = Array.from({ length: 3 }, (_, batch) =>
+      photos(36).map((item) => ({ ...item, url: `/uploads/${batch}-${item.id}.png` })),
+    )
+    for (let batch = 0; batch < 2; batch++) {
+      scene.show(batches[batch])
+      await vi.waitFor(() => expect(view.thumbnail).toHaveBeenCalledTimes((batch + 1) * 36))
+    }
+    expect(snapshots).toHaveLength(72)
+    expect(snapshots.every((bitmap) => bitmap.close.mock.calls.length === 0)).toBe(true)
+    scene.show(batches[0])
+    await vi.waitFor(() => expect(view.thumbnail).toHaveBeenCalledTimes(108))
+    expect(fetch).toHaveBeenCalledTimes(72)
+    scene.show(batches[2])
+    await vi.waitFor(() => expect(view.thumbnail).toHaveBeenCalledTimes(144))
+    expect(snapshots.slice(36, 72).every((bitmap) => bitmap.close.mock.calls.length === 1)).toBe(true)
+    expect(snapshots.slice(0, 36).every((bitmap) => bitmap.close.mock.calls.length === 0)).toBe(true)
+    scene.dispose()
+    expect(snapshots.every((bitmap) => bitmap.close.mock.calls.length === 1)).toBe(true)
+  })
+  it('仅解码选项不受支持时回退，真实解码错误显示失败占位', async () => {
+    vi.mocked(createImageBitmap).mockRejectedValueOnce(new TypeError('不支持resizeWidth'))
+    scene.show(photos(1))
+    await vi.waitFor(() => expect(view.thumbnail).toHaveBeenCalledOnce())
+    expect(createImageBitmap).toHaveBeenNthCalledWith(2, expect.any(Blob))
+    vi.mocked(createImageBitmap).mockClear().mockRejectedValueOnce(new Error('图片已损坏'))
+    scene.show([{ ...photos(1)[0], url: '/uploads/broken.png' }])
+    await vi.waitFor(() => expect(view.thumbnail).toHaveBeenCalledTimes(2))
+    expect(createImageBitmap).toHaveBeenCalledOnce()
+    expect(view.thumbnail).toHaveBeenLastCalledWith(0, null)
+    expect(actions.failed).toHaveBeenLastCalledWith(1)
+  })
+  it('裁切位图迟到后换组或退出会关闭，绝不缓存或交给渲染器', async () => {
+    const original = { width: 512, height: 384, close: vi.fn() }
+    const late = Promise.withResolvers<ImageBitmap>()
+    const thumbnail = { width: 256, height: 256, close: vi.fn() }
+    vi.mocked(createImageBitmap).mockResolvedValueOnce(original).mockReturnValueOnce(late.promise)
+    scene.show(photos(1))
+    await vi.waitFor(() => expect(createImageBitmap).toHaveBeenCalledTimes(2))
+    scene.dispose()
+    late.resolve(thumbnail)
+    await vi.waitFor(() => expect(thumbnail.close).toHaveBeenCalledOnce())
+    expect(original.close).toHaveBeenCalledOnce()
+    expect(view.thumbnail).not.toHaveBeenCalled()
+  })
+  it('初始化读取一次尺寸，观察器传递内容尺寸并请求绘制', () => {
+    expect(view.resize).toHaveBeenCalledWith(0, 0)
+    scene.show(photos(1))
+    draw(1)
+    const width = vi.spyOn(document.body, 'clientWidth', 'get')
+    const height = vi.spyOn(document.body, 'clientHeight', 'get')
+    resized(
+      [{ target: document.body, contentRect: new DOMRect(0, 0, 720, 460) } as ResizeObserverEntry],
+      {} as ResizeObserver,
+    )
+    expect(view.resize).toHaveBeenLastCalledWith(720, 460)
+    expect(width).not.toHaveBeenCalled()
+    expect(height).not.toHaveBeenCalled()
+    expect(requestAnimationFrame).toHaveBeenCalledTimes(2)
   })
   it('换组与退出时取消请求，关闭迟到位图并释放监听、帧、画布和渲染器', async () => {
     const late = Promise.withResolvers<ImageBitmap>()

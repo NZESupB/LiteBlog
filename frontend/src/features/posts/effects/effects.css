@@ -130,6 +130,8 @@
   min-height: 0;
   min-width: 0;
   position: relative;
+  contain: strict;
+  isolation: isolate;
 }
 .effects-stage canvas {
   display: block;

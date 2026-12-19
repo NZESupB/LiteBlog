@@ -44,6 +44,8 @@ export function createScene(host: HTMLElement, actions: Actions) {
   let rotating = false
   let drag: { id: number; x: number; y: number; angle: number; moved: boolean } | null = null
   const failed = new Set<number>()
+  const thumbnails = new Map<string, ImageBitmap>()
+  let surface: HTMLCanvasElement | undefined
   let pendingTap = -1
 
   function requestDraw() {
@@ -56,8 +58,8 @@ export function createScene(host: HTMLElement, actions: Actions) {
       last = time
     }
     try {
-      view.draw(layout, angles[layout], selected)
-      if (rotating) requestDraw()
+      const uploading = view.draw(layout, angles[layout], selected)
+      if (rotating || uploading) requestDraw()
     } catch (error) {
       actions.fail(`照片绘制失败。${errorMessage(error)}`)
     }
@@ -207,26 +209,77 @@ export function createScene(host: HTMLElement, actions: Actions) {
   }
   async function load(index: number, current: AbortSignal) {
     let bitmap: ImageBitmap | undefined
+    let thumbnail: ImageBitmap | undefined
     try {
+      const url = photos[index].url
+      const cached = thumbnails.get(url)
+      if (cached) {
+        thumbnails.delete(url)
+        thumbnails.set(url, cached)
+        view.thumbnail(index, cached)
+        requestDraw()
+        return
+      }
       try {
-        const response = await fetch(photos[index].url, { signal: current })
+        const response = await fetch(url, { signal: current })
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         const blob = await response.blob()
         if (current.aborted) return
-        bitmap = await createImageBitmap(blob)
+        try {
+          bitmap = await createImageBitmap(blob, { resizeWidth: 512, resizeQuality: 'medium' })
+        } catch (error) {
+          if (!(error instanceof TypeError) || current.aborted) throw error
+          bitmap = await createImageBitmap(blob)
+        }
       } catch {
         if (current.aborted) return
         failed.add(index)
         actions.failed(failed.size)
       }
+      if (current.aborted) return
+      if (bitmap) {
+        if (!surface) {
+          surface = document.createElement('canvas')
+          surface.width = surface.height = 256
+        }
+        const paint = surface.getContext('2d')
+        if (!paint) throw new Error('无法创建缩略图画布')
+        const side = Math.min(bitmap.width, bitmap.height)
+        paint.drawImage(
+          bitmap,
+          (bitmap.width - side) / 2,
+          (bitmap.height - side) / 2,
+          side,
+          side,
+          0,
+          0,
+          256,
+          256,
+        )
+        bitmap.close()
+        bitmap = undefined
+        thumbnail = await createImageBitmap(surface)
+      }
       if (!current.aborted) {
-        view.thumbnail(index, bitmap ?? null)
+        view.thumbnail(index, thumbnail ?? null)
+        if (thumbnail) {
+          thumbnails.get(url)?.close()
+          thumbnails.delete(url)
+          thumbnails.set(url, thumbnail)
+          thumbnail = undefined
+          if (thumbnails.size > 72) {
+            const oldest = thumbnails.keys().next().value!
+            thumbnails.get(oldest)!.close()
+            thumbnails.delete(oldest)
+          }
+        }
         requestDraw()
       }
     } catch (error) {
       actions.fail(`缩略图处理失败。${errorMessage(error)}`)
     } finally {
       bitmap?.close()
+      thumbnail?.close()
     }
   }
   function enqueue(indices: number[]) {
@@ -270,6 +323,8 @@ export function createScene(host: HTMLElement, actions: Actions) {
     listeners.abort()
     abortBatch()
     photos = []
+    for (const thumbnail of thumbnails.values()) thumbnail.close()
+    thumbnails.clear()
     cancelAnimationFrame(frame)
     canvas.remove()
     try {
@@ -281,7 +336,18 @@ export function createScene(host: HTMLElement, actions: Actions) {
   try {
     host.appendChild(canvas)
     listen()
-    resize = new ResizeObserver(requestDraw)
+    view.resize(host.clientWidth, host.clientHeight)
+    resize = new ResizeObserver((entries) => {
+      if (signal.aborted) return
+      const entry = entries.find((item) => item.target === host)
+      if (!entry) return
+      try {
+        view.resize(entry.contentRect.width, entry.contentRect.height)
+        requestDraw()
+      } catch (error) {
+        actions.fail(`照片尺寸更新失败。${errorMessage(error)}`)
+      }
+    })
     resize.observe(host)
     return { show, switchLayout, spin, dispose, retry }
   } catch (error) {
