@@ -6,6 +6,11 @@ let preference
 export const motionEasing = Object.freeze({
   out: Object.freeze([0.23, 1, 0.32, 1]),
   move: Object.freeze([0.77, 0, 0.175, 1]),
+  expand: Object.freeze([0.22, 1.24, 0.36, 1]),
+  fadeInFast: Object.freeze([0.2, 0, 0, 1]),
+  collapse: Object.freeze([0.36, -0.18, 0.28, 1]),
+  fadeOutLate: Object.freeze([0.7, 0, 1, 1]),
+  collapseBackdrop: Object.freeze([0.4, 0, 1, 1]),
 })
 // 毫秒。CSS 侧对应 --ease-out / --dur-fast（public/style.css :root）。
 // 声明为数值字典：默认参数取自这里，否则类型推断会把参数收窄成某个具体数字。
@@ -14,6 +19,7 @@ export const motionTiming = Object.freeze({
   standard: 220, dialog: 260,
   press: 100, release: 160, selection: 180, content: 160,
   imageOpen: 260, imageClose: 220, imageOut: 100, imageIn: 160,
+  effectsOpen: 380, effectsOpenFade: 180, effectsClose: 280, effectsBackdrop: 240,
   backdrop: 180, settings: 220, popover: 180, headerWrite: 240,
 })
 const cssEasing = (points) => `cubic-bezier(${points.join(', ')})`
@@ -38,13 +44,15 @@ function apply(node, values) {
 
 /**
  * @param {HTMLElement} node
- * @param {Record<string, string | number | readonly (string | number)[]>} values
+ * @param {Record<string, string | number | readonly (string | number)[]> | ((progress: number) => Record<string, string | number>)} values
  * @param {{ duration?: number, easing?: readonly number[], initial?: Record<string, string | number>, immediate?: boolean, onComplete?: () => void, channel?: string }} [options]
  */
 export function animateElement(node, values, { duration = motionTiming.standard, easing = motionEasing.out, initial, immediate = false, onComplete, channel = 'default' } = {}) {
   const channels = owners.get(node) || new Map()
   channels.get(channel)?.cancel('interrupted')
   if (initial) apply(node, initial)
+  const dynamic = typeof values === 'function'
+  const write = (progress) => apply(node, dynamic ? values(progress) : values)
   let controls, settled = false, resolve
   const finished = new Promise((done) => { resolve = done })
   const settle = (status) => {
@@ -59,7 +67,7 @@ export function animateElement(node, values, { duration = motionTiming.standard,
   const animation = {
     node, finished,
     cancel(status = 'interrupted') { if (!settled) { controls?.stop(); settle(status) } },
-    finish() { if (!settled) { controls?.stop(); apply(node, values); settle('finished') } },
+    finish() { if (!settled) { controls?.stop(); write(1); settle('finished') } },
   }
   channels.set(channel, animation)
   owners.set(node, channels)
@@ -67,13 +75,27 @@ export function animateElement(node, values, { duration = motionTiming.standard,
   if (immediate || prefersReducedMotion() || duration === 0) {
     animation.finish()
   } else {
-    if (!globalThis.Motion?.animate) {
+    if (!globalThis.Motion?.animate || (dynamic && !globalThis.Motion.MotionValue)) {
       animation.cancel('disposed')
       throw new Error('本地 Motion 未加载，请检查静态资源。')
     }
     try {
-      controls = Motion.animate(node, values, { duration: duration / 1000, ease: easing })
-      controls.then(() => settle('finished'))
+      if (dynamic) {
+        const progress = new globalThis.Motion.MotionValue(0)
+        controls = globalThis.Motion.animate(progress, [0, 1], {
+          duration: duration / 1000,
+          ease: easing,
+          onUpdate: (value) => {
+            if (!settled) write(value)
+          },
+        })
+      } else {
+        controls = globalThis.Motion.animate(node, values, { duration: duration / 1000, ease: easing })
+      }
+      controls.then(() => {
+        if (!settled && dynamic) write(1)
+        settle('finished')
+      })
     } catch (error) {
       animation.cancel('disposed')
       throw error

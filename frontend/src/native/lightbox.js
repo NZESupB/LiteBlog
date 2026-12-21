@@ -34,6 +34,7 @@ let ignoreBackdropUntil = 0
 let mediaLoad = null
 let warmLoad = null
 let warmImages = []
+let sessionOptions = null
 
 const activeNode = () => (videoEl.hidden ? imageEl : videoEl)
 const currentItem = () => items[index] || null
@@ -211,16 +212,27 @@ function transformToRect(from, to) {
   return `translate(${x}px, ${y}px) scale(${scale})`
 }
 
+function validRect(rect) {
+  if (!rect) return null
+  return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth ? rect : null
+}
+
 function visibleRect(node) {
   if (!node?.isConnected) return null
-  const rect = node.getBoundingClientRect()
-  return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth ? rect : null
+  return validRect(node.getBoundingClientRect())
 }
 
 function currentOrigin() {
   const tile = [...document.querySelectorAll('[data-media-url]')].find((node) => node.dataset.mediaUrl === currentItem()?.url && visibleRect(node))
   if (tile) return visibleRect(tile.querySelector('img') || tile)
   return currentItem()?.url === originUrl ? visibleRect(trigger) : null
+}
+
+function resolveOriginRect(itemIndex, fallbackNode = null) {
+  const item = items[itemIndex] || null
+  if (sessionOptions?.getOriginRect && item) return validRect(sessionOptions.getOriginRect(itemIndex, item))
+  if (fallbackNode) return visibleRect(fallbackNode)
+  return currentOrigin()
 }
 
 function resetVideo() {
@@ -276,7 +288,10 @@ async function loadItem(targetIndex, step = 0, origin = null) {
   mediaLoad = new AbortController()
   const signal = mediaLoad.signal
   const valid = () => token === switchToken && !signal.aborted && !lightbox.hidden && !closing
-  if (mediaReady) animateElement(activeNode(), { opacity: 1, transform: restTransform }, { duration: motionTiming.content })
+  if (mediaReady) {
+    disposeAnimations(activeNode())
+    animateElement(activeNode(), { opacity: 1, transform: restTransform }, { duration: motionTiming.content })
+  }
   setStatus('正在加载…', true)
   const result = await prepareMedia(items[targetIndex], signal)
   if (!valid()) {
@@ -307,27 +322,74 @@ async function loadItem(targetIndex, step = 0, origin = null) {
   if (step) {
     animateImageStep(node, Math.sign(step), true)
   } else {
+    const activeOptions = sessionOptions
+    const isEffects = activeOptions?.motionPreset === 'effects'
+    activeOptions?.onOpenStart?.(index)
     const target = measureNode(node)
-    const source = visibleRect(origin)
+    const source = resolveOriginRect(index, origin)
     const longImage = target.height > viewport.clientHeight * 2
-    const initial = longImage ? restTransform : source && target.width && target.height
-      ? transformToRect(source, target) : 'translate(0px, 0px) scale(.98)'
-    animateElement(node, { opacity: 1, transform: restTransform }, {
-      duration: longImage ? motionTiming.content : motionTiming.imageOpen,
-      easing: longImage ? motionEasing.out : motionEasing.move,
-      initial: { opacity: 0, transform: initial },
-    })
+    let openFinished
+    if (isEffects) {
+      const initialTransform = longImage
+        ? 'translate(0px, 0px) scale(0.92)'
+        : source && target.width && target.height
+          ? transformToRect(source, target)
+          : 'translate(0px, 28px) scale(0.72)'
+      const transformAnimation = animateElement(node, { transform: restTransform }, {
+        channel: 'transform',
+        duration: longImage ? motionTiming.content : motionTiming.effectsOpen,
+        easing: longImage ? motionEasing.out : motionEasing.expand,
+        initial: { transform: initialTransform },
+      })
+      const opacityAnimation = animateElement(node, { opacity: 1 }, {
+        channel: 'opacity',
+        duration: motionTiming.effectsOpenFade,
+        easing: motionEasing.fadeInFast,
+        initial: { opacity: 0 },
+      })
+      openFinished = Promise.all([transformAnimation.finished, opacityAnimation.finished]).then(
+        (results) => results.every((entry) => entry.status === 'finished'),
+      )
+    } else {
+      const initial = longImage ? restTransform : source && target.width && target.height
+        ? transformToRect(source, target) : 'translate(0px, 0px) scale(.98)'
+      openFinished = animateElement(node, { opacity: 1, transform: restTransform }, {
+        duration: longImage ? motionTiming.content : motionTiming.imageOpen,
+        easing: longImage ? motionEasing.out : motionEasing.move,
+        initial: { opacity: 0, transform: initial },
+      }).finished.then((entry) => entry.status === 'finished')
+    }
+    if (activeOptions?.onOpenSettled) {
+      void openFinished.then((completed) => {
+        if (completed && valid() && sessionOptions === activeOptions) activeOptions.onOpenSettled()
+      })
+    }
   }
   warmAdjacent()
 }
 
-/** @param {object[]} list @param {number} startIndex @param {HTMLElement|null} source */
-export function openLightbox(list, startIndex = 0, source = null) {
+/**
+ * @param {object[]} list
+ * @param {number} [startIndex]
+ * @param {HTMLElement|null} [source]
+ * @param {{
+ *   motionPreset?: 'default' | 'effects',
+ *   getOriginRect?: (index: number, item: object) => { left: number, top: number, width: number, height: number, right: number, bottom: number } | null,
+ *   onOpenStart?: (index: number) => void,
+ *   onOpenSettled?: () => void,
+ *   onCloseStart?: (index: number) => void,
+ *   onCloseFinish?: () => void,
+ * }} [options]
+ */
+export function openLightbox(list, startIndex = 0, source = null, options = {}) {
   if (!Array.isArray(list) || !list.length) return
+  const previousFinish = !lightbox.hidden ? sessionOptions?.onCloseFinish : null
   ++motionToken
   ++switchToken
   closing = false
   closePromise = null
+  sessionOptions = options && typeof options === 'object' ? options : null
+  previousFinish?.()
   mediaLoad?.abort()
   clearWarmImages()
   disposeAnimations(imageEl)
@@ -344,7 +406,11 @@ export function openLightbox(list, startIndex = 0, source = null) {
   trigger = source instanceof Element ? source.closest('button, a') || source : null
   originUrl = currentItem().url
   modal.open({ source: trigger, focus: closeBtn })
-  animatePresence(lightbox, true, { className: 'lightbox-presence', duration: motionTiming.backdrop })
+  const isEffects = sessionOptions?.motionPreset === 'effects'
+  animatePresence(lightbox, true, {
+    className: 'lightbox-presence',
+    duration: isEffects ? motionTiming.effectsBackdrop : motionTiming.backdrop,
+  })
   const tile = trigger?.closest('[data-media-url]')
   void loadItem(index, 0, tile?.querySelector('img') || trigger)
   prevBtn.hidden = nextBtn.hidden = items.length <= 1
@@ -359,9 +425,13 @@ export function closeLightbox(immediate = false) {
   mediaLoad?.abort()
   clearWarmImages()
   videoEl.pause()
+  const activeOptions = sessionOptions
+  const isEffects = activeOptions?.motionPreset === 'effects'
   const node = activeNode()
   const finish = () => {
     if (token !== motionToken) return { status: 'interrupted' }
+    const onCloseFinish = sessionOptions?.onCloseFinish
+    sessionOptions = null
     disposeAnimations(lightbox)
     resetVideo()
     imageEl.removeAttribute('src')
@@ -376,18 +446,59 @@ export function closeLightbox(immediate = false) {
     trigger = null
     items = []
     closing = false
+    onCloseFinish?.()
     return { status: 'finished' }
   }
+  if (!immediate) activeOptions?.onCloseStart?.(index)
   if (immediate || prefersReducedMotion()) return Promise.resolve(finish())
   modal.beginClose()
-  const target = currentOrigin()
+  const target = resolveOriginRect(index)
   const current = mediaReady ? measureNode(node) : null
-  const transform = target && current?.width && current?.height && current.height <= viewport.clientHeight * 2
-    ? transformToRect(target, current) : restTransform
-  closePromise = Promise.all([
-    mediaReady ? animateElement(node, { transform, opacity: 0 }, { duration: motionTiming.imageClose, easing: motionEasing.move }).finished : Promise.resolve(),
-    animatePresence(lightbox, false, { className: 'lightbox-presence', hidden: false, duration: motionTiming.backdrop }),
-  ]).then(finish)
+  const hasRect = Boolean(target && current?.width && current?.height && current.height <= viewport.clientHeight * 2)
+  if (isEffects) {
+    const transform = hasRect ? transformToRect(target, current) : 'translate(0px, 24px) scale(0.72)'
+    const transformAnimation = !mediaReady
+      ? Promise.resolve()
+      : hasRect && activeOptions?.getOriginRect
+        ? animateElement(node, (eased) => {
+            const next = resolveOriginRect(index) ?? target
+            const scale = Math.max(.01, Math.min(next.width / current.width, next.height / current.height))
+            const x = next.left + next.width / 2 - (current.left + current.width / 2)
+            const y = next.top + next.height / 2 - (current.top + current.height / 2)
+            return { transform: `translate(${x * eased}px, ${y * eased}px) scale(${1 + (scale - 1) * eased})` }
+          }, {
+            channel: 'transform',
+            duration: motionTiming.effectsClose,
+            easing: motionEasing.collapse,
+          }).finished
+        : animateElement(node, { transform }, {
+          channel: 'transform',
+          duration: motionTiming.effectsClose,
+          easing: motionEasing.collapse,
+        }).finished
+    closePromise = Promise.all([
+      transformAnimation,
+      mediaReady
+        ? animateElement(node, { opacity: 0 }, {
+          channel: 'opacity',
+          duration: motionTiming.effectsClose,
+          easing: motionEasing.fadeOutLate,
+        }).finished
+        : Promise.resolve(),
+      animatePresence(lightbox, false, {
+        className: 'lightbox-presence',
+        hidden: false,
+        duration: motionTiming.effectsBackdrop,
+        easing: motionEasing.collapseBackdrop,
+      }),
+    ]).then(finish)
+  } else {
+    const transform = hasRect ? transformToRect(target, current) : restTransform
+    closePromise = Promise.all([
+      mediaReady ? animateElement(node, { transform, opacity: 0 }, { duration: motionTiming.imageClose, easing: motionEasing.move }).finished : Promise.resolve(),
+      animatePresence(lightbox, false, { className: 'lightbox-presence', hidden: false, duration: motionTiming.backdrop }),
+    ]).then(finish)
+  }
   return closePromise
 }
 
