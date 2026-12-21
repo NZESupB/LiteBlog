@@ -166,9 +166,31 @@ it('36张照片合成单个实例网格、图集按帧最多上传两格，静�
   for (let frame = 0; frame < 18; frame++) view.draw('tree', 0, -1)
   expect(view.draw('tree', 0, -1)).toBe(false)
   driver.copyTextureToTexture.mockClear()
+  const uploads = []
+  driver.copyTextureToTexture.mockImplementationOnce((source, target, region, destination) =>
+    uploads.push({
+      sourceY: region.min.y,
+      sourceHeight: region.max.y - region.min.y,
+      destinationX: destination.x,
+      destinationY: destination.y,
+    }),
+  )
+  driver.copyTextureToTexture.mockImplementationOnce((source, target, region, destination) =>
+    uploads.push({
+      sourceY: region.min.y,
+      sourceHeight: region.max.y - region.min.y,
+      destinationX: destination.x,
+      destinationY: destination.y,
+    }),
+  )
   for (let index = 0; index < 5; index++) view.thumbnail(index, { width: 512, height: 384 })
   expect(view.draw('tree', 0, -1)).toBe(true)
   expect(driver.copyTextureToTexture).toHaveBeenCalledTimes(2)
+  // 图集纹理 flipY 后需从翻转行读取顶部照片格，否则会复制到底部空白区域。
+  expect(uploads).toEqual([
+    { sourceY: 1280, sourceHeight: 256, destinationX: 0, destinationY: 1280 },
+    { sourceY: 1280, sourceHeight: 256, destinationX: 256, destinationY: 1280 },
+  ])
   expect(view.draw('tree', 0, -1)).toBe(true)
   expect(view.draw('tree', 0, -1)).toBe(false)
   expect(driver.copyTextureToTexture).toHaveBeenCalledTimes(5)

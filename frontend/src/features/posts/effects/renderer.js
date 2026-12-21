@@ -404,9 +404,11 @@ function buildScene(canvas, renderer, own) {
     for (const index of dirty) {
       const left = (index % columns) * cellSize
       const top = Math.floor(index / columns) * cellSize
-      region.min.set(left, top)
-      region.max.set(left + cellSize, top + cellSize)
-      destination.set(left, atlasSize - top - cellSize)
+      // 画布纹理默认 flipY，copyTextureToTexture 的源区域同样按翻转后的行号读取。
+      const flippedTop = atlasSize - top - cellSize
+      region.min.set(left, flippedTop)
+      region.max.set(left + cellSize, flippedTop + cellSize)
+      destination.set(left, flippedTop)
       renderer.copyTextureToTexture(texture, texture, region, destination)
       dirty.delete(index)
       if (++uploaded === 2) break
