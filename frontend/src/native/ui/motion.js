@@ -44,13 +44,15 @@ function apply(node, values) {
 
 /**
  * @param {HTMLElement} node
- * @param {Record<string, string | number | readonly (string | number)[]>} values
+ * @param {Record<string, string | number | readonly (string | number)[]> | ((progress: number) => Record<string, string | number>)} values
  * @param {{ duration?: number, easing?: readonly number[], initial?: Record<string, string | number>, immediate?: boolean, onComplete?: () => void, channel?: string }} [options]
  */
 export function animateElement(node, values, { duration = motionTiming.standard, easing = motionEasing.out, initial, immediate = false, onComplete, channel = 'default' } = {}) {
   const channels = owners.get(node) || new Map()
   channels.get(channel)?.cancel('interrupted')
   if (initial) apply(node, initial)
+  const dynamic = typeof values === 'function'
+  const write = (progress) => apply(node, dynamic ? values(progress) : values)
   let controls, settled = false, resolve
   const finished = new Promise((done) => { resolve = done })
   const settle = (status) => {
@@ -65,7 +67,7 @@ export function animateElement(node, values, { duration = motionTiming.standard,
   const animation = {
     node, finished,
     cancel(status = 'interrupted') { if (!settled) { controls?.stop(); settle(status) } },
-    finish() { if (!settled) { controls?.stop(); apply(node, values); settle('finished') } },
+    finish() { if (!settled) { controls?.stop(); write(1); settle('finished') } },
   }
   channels.set(channel, animation)
   owners.set(node, channels)
@@ -73,13 +75,27 @@ export function animateElement(node, values, { duration = motionTiming.standard,
   if (immediate || prefersReducedMotion() || duration === 0) {
     animation.finish()
   } else {
-    if (!globalThis.Motion?.animate) {
+    if (!globalThis.Motion?.animate || (dynamic && !globalThis.Motion.MotionValue)) {
       animation.cancel('disposed')
       throw new Error('本地 Motion 未加载，请检查静态资源。')
     }
     try {
-      controls = Motion.animate(node, values, { duration: duration / 1000, ease: easing })
-      controls.then(() => settle('finished'))
+      if (dynamic) {
+        const progress = new globalThis.Motion.MotionValue(0)
+        controls = globalThis.Motion.animate(progress, [0, 1], {
+          duration: duration / 1000,
+          ease: easing,
+          onUpdate: (value) => {
+            if (!settled) write(value)
+          },
+        })
+      } else {
+        controls = globalThis.Motion.animate(node, values, { duration: duration / 1000, ease: easing })
+      }
+      controls.then(() => {
+        if (!settled && dynamic) write(1)
+        settle('finished')
+      })
     } catch (error) {
       animation.cancel('disposed')
       throw error

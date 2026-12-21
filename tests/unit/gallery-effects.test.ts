@@ -224,10 +224,21 @@ describe('特效生命周期', () => {
     vi.stubGlobal('scrollTo', vi.fn())
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
-    const motionCalls: Array<{ node: Element; values: Record<string, unknown>; options: Record<string, unknown> }> = []
+    const motionCalls: Array<{ node: unknown; values: unknown; options: Record<string, unknown> }> = []
     vi.stubGlobal('Motion', {
-      animate(node: Element, values: Record<string, unknown>, options: Record<string, unknown>) {
+      MotionValue: class {
+        value: number
+        constructor(value: number) {
+          this.value = value
+        }
+      },
+      animate(node: unknown, values: unknown, options: Record<string, unknown>) {
         motionCalls.push({ node, values, options })
+        if (typeof options.onUpdate === 'function') {
+          const update = options.onUpdate as (value: number) => void
+          update(0)
+          update(1)
+        }
         return {
           stop() {},
           then(resolve: () => void) {
@@ -287,6 +298,10 @@ describe('特效生命周期', () => {
     const rafCountWhileSettled = vi.mocked(requestAnimationFrame).mock.calls.length
 
     motionCalls.length = 0
+    // 关闭动画逐帧读取旋转中的最新 3D 投影坐标，最终落点跟随槽位而非关闭起点
+    view.projectPhotoRect
+      .mockReturnValueOnce({ left: 160, top: 220, width: 80, height: 80, right: 240, bottom: 300 })
+      .mockReturnValue({ left: 260, top: 320, width: 80, height: 80, right: 340, bottom: 400 })
     await closeLightbox()
     // 关闭瞬间立即唤醒底层渲染，并使用非线性缩小曲线
     expect(vi.mocked(requestAnimationFrame).mock.calls.length).toBeGreaterThan(rafCountWhileSettled)
@@ -296,6 +311,7 @@ describe('特效生命周期', () => {
     expect(
       motionCalls.some((call) => call.options.ease === motionEasing.fadeOutLate && call.options.duration === motionTiming.effectsClose / 1000),
     ).toBe(true)
+    expect(images[0].style.transform).toContain('translate(-200px, 0px)')
     expect(view.setHiddenPhoto).toHaveBeenLastCalledWith(-1)
     expect(actions.spinning).toHaveBeenLastCalledWith(true)
     actions.preview.mockReset()

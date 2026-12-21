@@ -457,14 +457,27 @@ export function closeLightbox(immediate = false) {
   const hasRect = Boolean(target && current?.width && current?.height && current.height <= viewport.clientHeight * 2)
   if (isEffects) {
     const transform = hasRect ? transformToRect(target, current) : 'translate(0px, 24px) scale(0.72)'
-    closePromise = Promise.all([
-      mediaReady
-        ? animateElement(node, { transform }, {
+    const transformAnimation = !mediaReady
+      ? Promise.resolve()
+      : hasRect && activeOptions?.getOriginRect
+        ? animateElement(node, (eased) => {
+            const next = resolveOriginRect(index) ?? target
+            const scale = Math.max(.01, Math.min(next.width / current.width, next.height / current.height))
+            const x = next.left + next.width / 2 - (current.left + current.width / 2)
+            const y = next.top + next.height / 2 - (current.top + current.height / 2)
+            return { transform: `translate(${x * eased}px, ${y * eased}px) scale(${1 + (scale - 1) * eased})` }
+          }, {
+            channel: 'transform',
+            duration: motionTiming.effectsClose,
+            easing: motionEasing.collapse,
+          }).finished
+        : animateElement(node, { transform }, {
           channel: 'transform',
           duration: motionTiming.effectsClose,
           easing: motionEasing.collapse,
         }).finished
-        : Promise.resolve(),
+    closePromise = Promise.all([
+      transformAnimation,
       mediaReady
         ? animateElement(node, { opacity: 0 }, {
           channel: 'opacity',
