@@ -86,6 +86,317 @@
   min-height: 44px;
 }
 
+/* ---------- 时间轴筛选条、骨架、空态、错误卡与单篇详情 ---------- */
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-4);
+  padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  border: var(--hairline) solid var(--status-accent-border);
+  color: var(--accent-deep);
+  font-size: var(--fs-footnote);
+}
+.filter-bar-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.filter-bar-reset {
+  min-height: 34px;
+  padding: 5px 12px;
+  background: var(--surface);
+  font-size: var(--fs-caption);
+}
+
+.post-skeleton {
+  padding: var(--space-6) 0;
+  border-top: var(--hairline) solid var(--separator);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.post-skeleton:first-child {
+  border-top: 0;
+}
+.post-skeleton-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.skeleton-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.post-skeleton-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+}
+.skeleton-name {
+  width: 112px;
+  height: 16px;
+}
+.skeleton-time {
+  width: 156px;
+  height: 12px;
+}
+.post-skeleton-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.post-skeleton-lines .skeleton-block {
+  height: 15px;
+}
+.post-skeleton-lines .skeleton-block.short {
+  width: 64%;
+}
+
+.load-more-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: var(--fs-footnote);
+}
+.load-more-end {
+  color: var(--faint);
+  font-size: var(--fs-caption);
+}
+
+.inline-error-card {
+  width: 100%;
+  padding: var(--space-5);
+  border-radius: var(--r-md);
+  background: var(--status-danger-zone);
+  border: var(--hairline) solid var(--status-danger-border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  text-align: center;
+  color: var(--danger);
+  font-size: var(--fs-footnote);
+}
+.inline-error-card p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.inline-error-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--status-danger-bg);
+  color: var(--danger);
+}
+.inline-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+.journal-empty-frame {
+  width: min(360px, 100%);
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-card);
+  border: var(--hairline) solid var(--separator);
+}
+.journal-empty-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.single-post-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-5) 0 var(--space-2);
+}
+.single-post-date {
+  font-family: var(--font-display);
+  font-size: var(--fs-footnote);
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.single-post-error {
+  margin-top: var(--space-4);
+}
+.post.post-single {
+  border-top: 0;
+  padding-top: var(--space-4);
+}
+.post.post-single .post-content {
+  line-height: 1.85;
+}
+.post.post-single .img-grid.n1 .media-tile img {
+  max-height: 72vh;
+}
+
+.post-menu-divider {
+  height: var(--hairline);
+  margin: 4px 8px;
+  background: var(--separator);
+}
+.post-actions .post-menu-comment.is-danger {
+  color: var(--danger);
+}
+.post-actions .post-menu-comment.is-danger .icon {
+  color: var(--danger);
+}
+.private-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 14px 0 0;
+  padding: 8px 14px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: var(--fs-footnote);
+}
+
+.post-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: 14px;
+}
+.post-foot .reactions {
+  margin-top: 0;
+}
+.post-comment-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: var(--hairline) solid transparent;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-effect) var(--ease-effect),
+    color var(--dur-effect) var(--ease-effect),
+    border-color var(--dur-effect) var(--ease-effect);
+}
+
+/* ---------- 相册专属状态 ---------- */
+.gallery-heading {
+  flex-direction: row;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+@media (max-width: 639px) {
+  .journal-heading.gallery-heading {
+    flex-direction: row;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+}
+.gallery-heading .eyebrow {
+  margin: 0 0 6px;
+  color: var(--accent-deep);
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  letter-spacing: 0.1em;
+}
+.gallery-loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin-top: var(--space-2);
+}
+.gallery-skeleton-tile {
+  aspect-ratio: 1;
+  border-radius: var(--radius);
+}
+.gallery-video-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 var(--space-4);
+  padding: 8px 14px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  border: var(--hairline) solid var(--separator);
+  color: var(--muted);
+  font-size: var(--fs-footnote);
+}
+.gallery-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin-top: var(--space-6);
+  padding: var(--space-10) var(--space-6);
+  border-radius: var(--r-lg);
+  border: var(--hairline) dashed var(--separator-strong);
+  background: var(--surface);
+  text-align: center;
+}
+.gallery-empty h2 {
+  margin: 6px 0 0;
+  font-family: var(--font-display);
+  font-size: var(--fs-title);
+  font-weight: 600;
+  color: var(--ink);
+}
+.gallery-empty p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-footnote);
+}
+
+/* ---------- 评论折叠切换条 ---------- */
+.comments-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 36px;
+  margin-bottom: 8px;
+  padding: 6px 12px;
+  border: var(--hairline) solid var(--separator);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-effect) var(--ease-effect),
+    color var(--dur-effect) var(--ease-effect),
+    border-color var(--dur-effect) var(--ease-effect);
+}
+
 /* ---------- 头像图片加载状态 ---------- */
 .avatar {
   position: relative;
@@ -336,9 +647,18 @@
   overflow-wrap: anywhere;
 }
 .live-photo-guide summary {
-  align-content: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  margin-top: 4px;
+  border-radius: var(--r-pill);
+  border: var(--hairline) solid var(--separator);
+  background: var(--surface-2);
   cursor: pointer;
   color: var(--ink);
+  font-size: var(--fs-caption);
+  font-weight: 500;
 }
 .live-photo-guide h3 {
   margin: 10px 0 4px;
@@ -1871,6 +2191,22 @@ form.settings-card {
     color: var(--danger);
     background: var(--status-danger-bg);
   }
+  .comments-toggle:hover {
+    color: var(--ink);
+    border-color: var(--separator-strong);
+    background: var(--surface-3);
+  }
+  .post-comment-trigger:hover {
+    color: var(--accent-deep);
+    background: var(--accent-soft);
+  }
+  .post-actions .post-menu-comment.is-danger:hover {
+    color: var(--danger);
+    background: var(--status-danger-bg);
+  }
+  .post-actions .post-menu-comment.is-danger:hover .icon {
+    color: var(--danger);
+  }
   .time-picker-toggle:hover,
   .preset-chip:hover,
   .time-cell:hover {
@@ -1918,6 +2254,9 @@ form.settings-card {
 /* ---------- 触屏 / 粗指针命中区强化 ---------- */
 @media (hover: none), (pointer: coarse), (any-pointer: coarse), (max-width: 1023px) {
   .comment-action-btn,
+  .comments-toggle,
+  .post-comment-trigger,
+  .filter-bar-reset,
   .info-hint-button,
   .time-picker-toggle,
   .preset-chip,

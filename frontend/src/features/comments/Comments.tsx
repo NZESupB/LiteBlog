@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { Pencil, Reply, Smile, Trash2, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, Pencil, Reply, Smile, Trash2, X } from 'lucide-react'
 import { useApp } from '../../app/AppProviders'
 import { api, json } from '../../lib/api'
 import { errorMessage, parseTime, type Comment, type Post } from '../../lib/types'
 import { Avatar } from '../../components/Avatar'
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { attachInlineInputViewport } from '../../native/composer-viewport.js'
 import { attachEmojiButton, closeEmojiPanel } from '../../native/ui/emoji-picker.js'
 import { claimCommentsEditing, registerCommentsEditor } from './editing-scope.js'
@@ -87,17 +88,25 @@ function formatCommentTime(createdAt: string): string {
   return `${date.getMonth() + 1}月${date.getDate()}日 ${timeStr}`
 }
 
-function highlightComment(targetId: number) {
+function prefersReducedMotion() {
+  return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function highlightComment(targetId: number, focus = false) {
   const element = document.getElementById(`comment-${targetId}`)
-  if (element) {
-    element.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    element.classList.remove('comment-target-flash')
-    void element.offsetWidth
-    element.classList.add('comment-target-flash')
+  if (!element) return false
+  const reduced = prefersReducedMotion()
+  element.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' })
+  if (focus) element.focus({ preventScroll: true })
+  element.classList.remove('comment-target-flash')
+  void element.offsetWidth
+  element.classList.add('comment-target-flash')
+  if (!reduced) {
     setTimeout(() => {
       element.classList.remove('comment-target-flash')
     }, 1500)
   }
+  return true
 }
 
 // 就地编辑：预填当前内容、展开即按内容适配高度并聚焦。
@@ -187,17 +196,22 @@ function CommentEditor({
 
 export function Comments({
   post,
+  single = false,
   composing,
   focusRequest = 0,
   onClose,
 }: {
   post: Post
+  single?: boolean
   composing: boolean
   focusRequest?: number
   onClose?: () => void
 }) {
   const { site } = useApp()
   const [comments, setComments] = useState<Comment[]>([])
+  const [expanded, setExpanded] = useState(single)
+  const [deleteTarget, setDeleteTarget] = useState<Comment | null>(null)
+  const [pendingHighlight, setPendingHighlight] = useState<number | null>(null)
   const [reply, setReply] = useState<Comment | null>(null)
   const [session, setSession] = useState<EditSession | null>(null)
   const [error, setError] = useState('')
@@ -310,22 +324,38 @@ export function Comments({
     }
   }, [showForm, closeForm])
   useEffect(() => {
-    const id = new URLSearchParams(location.search).get('comment')
-    if (!id) {
+    const idParam = new URLSearchParams(location.search).get('comment')
+    if (!idParam) {
       deepLinkTarget.current = ''
       return
     }
+    const targetId = Number(idParam)
     // 只在首次定位这条通知（或目标 ID 改变）时跳转：
     // 之后的本地 PUT 落地与后台 GET 都会重建列表，不能重复把焦点抢回被通知的评论。
-    const key = `${location.search}|${id}`
+    const key = `${location.search}|${idParam}`
     if (deepLinkTarget.current === key) return
-    const element = document.getElementById(`comment-${id}`)
-    // 列表还没到时先不记账，等下一次 comments 变化再试。
-    if (!element) return
+    const exists = comments.some((item) => item.id === targetId)
+    if (!exists) return
     deepLinkTarget.current = key
-    element.scrollIntoView({ block: 'center' })
-    element.focus({ preventScroll: true })
-  }, [comments, location.search])
+    if (!single && !expanded && comments.length > 3) {
+      setExpanded(true)
+      setPendingHighlight(targetId)
+      return
+    }
+    highlightComment(targetId, true)
+  }, [comments, location.search, single, expanded])
+  useEffect(() => {
+    if (pendingHighlight === null) return
+    const timer = window.requestAnimationFrame(() => {
+      if (highlightComment(pendingHighlight, true)) {
+        setPendingHighlight(null)
+      }
+    })
+    return () => window.cancelAnimationFrame(timer)
+  }, [pendingHighlight, expanded, comments])
+  useEffect(() => {
+    if (showForm && !expanded) setExpanded(true)
+  }, [showForm, expanded])
   const markSaving = useCallback((token: number, saving: boolean) => {
     if (saving) savingSet.current.add(token)
     else savingSet.current.delete(token)
@@ -351,6 +381,7 @@ export function Comments({
     const token = ++sessionSeq.current
     setError('')
     setEditError(null)
+    setExpanded(true)
     setSession({ id: comment.id, token })
     // 同一页面只保留一个编辑框：其他评论区收到后收起自己的编辑态。
     claimCommentsEditing(owner.current)
@@ -398,10 +429,32 @@ export function Comments({
     [post.id, markSaving, applySaved],
   )
   const activeError = session && editError && editError.token === session.token ? editError.message : error
+  const canCollapse = !single && comments.length > 3
+  const visibleComments = canCollapse && !expanded ? comments.slice(-2) : comments
   return (
     <section className="comments" aria-label="评论">
+      {canCollapse && (
+        <button
+          type="button"
+          className="comments-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? (
+            <>
+              <ChevronUp className="icon" size={15} aria-hidden="true" />
+              <span>收起评论（共 {comments.length} 条）</span>
+            </>
+          ) : (
+            <>
+              <ChevronDown className="icon" size={15} aria-hidden="true" />
+              <span>展开全部 {comments.length} 条评论（当前显示最新 2 条）</span>
+            </>
+          )}
+        </button>
+      )}
       <div className="comment-list">
-        {comments.map((comment) => {
+        {visibleComments.map((comment) => {
           const safeCommentDate = (() => {
             try {
               const d = parseTime(comment.created_at)
@@ -459,7 +512,18 @@ export function Comments({
                       <button
                         type="button"
                         className="comment-reply-quote"
-                        onClick={() => comment.reply_to && highlightComment(comment.reply_to)}
+                        onClick={() => {
+                          const targetId = comment.reply_to
+                          if (!targetId) return
+                          const hidden =
+                            canCollapse && !expanded && !visibleComments.some((c) => c.id === targetId)
+                          if (hidden) {
+                            setExpanded(true)
+                            setPendingHighlight(targetId)
+                          } else {
+                            highlightComment(targetId, true)
+                          }
+                        }}
                         title="点击跳转到原评论"
                       >
                         {comment.reply_content}
@@ -499,17 +563,7 @@ export function Comments({
                           <button
                             type="button"
                             className="comment-action-btn delete"
-                            onClick={async () => {
-                              if (!confirm('确定删除这条评论吗？')) return
-                              try {
-                                await api(`/api/posts/${post.id}/comments/${comment.id}`, {
-                                  method: 'DELETE',
-                                })
-                                setRevision((n) => n + 1)
-                              } catch (error) {
-                                setError(errorMessage(error))
-                              }
-                            }}
+                            onClick={() => setDeleteTarget(comment)}
                           >
                             <Trash2 className="icon" size={12} />
                             <span>删除</span>
@@ -555,6 +609,7 @@ export function Comments({
                 node.value = ''
                 closeForm()
               }
+              setExpanded(true)
               setRevision((n) => n + 1)
             } catch (error) {
               if (!controller.signal.aborted) setError(errorMessage(error))
@@ -598,6 +653,24 @@ export function Comments({
         <p className="form-error" role="alert">
           {activeError}
         </p>
+      )}
+      {deleteTarget && (
+        <ConfirmDialog
+          title="确定删除这条评论吗？"
+          description="删除后将无法恢复这条评论。"
+          detail={`${deleteTarget.author}：${deleteTarget.content.slice(0, 60)}${deleteTarget.content.length > 60 ? '…' : ''}`}
+          confirmLabel="删除评论"
+          cancelLabel="取消"
+          busyLabel="正在删除…"
+          tone="danger"
+          onConfirm={async () => {
+            await api(`/api/posts/${post.id}/comments/${deleteTarget.id}`, {
+              method: 'DELETE',
+            })
+            setRevision((n) => n + 1)
+          }}
+          onClose={() => setDeleteTarget(null)}
+        />
       )}
     </section>
   )
