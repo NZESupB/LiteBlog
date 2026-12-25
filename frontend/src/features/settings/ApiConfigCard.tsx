@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { AlertTriangle, RefreshCw } from 'lucide-react'
 import { json } from '../../lib/api'
 import { errorMessage } from '../../lib/types'
 import { useResource } from '../../lib/use-resource'
@@ -11,6 +12,7 @@ interface Config {
   thinking?: string
 }
 type ConfigMode = 'shared' | 'custom'
+
 export function ApiConfigCard({
   path,
   title,
@@ -21,10 +23,33 @@ export function ApiConfigCard({
   thinking?: boolean
 }) {
   const { data, error, loading } = useResource<Config>(path)
-  if (loading) return <p role="status">正在读取{title}…</p>
-  if (error) return <p role="alert">{error}</p>
+  if (loading) {
+    return (
+      <section className="card settings-card settings-skeleton" role="status" aria-live="polite">
+        <span className="sr-only">正在读取{title}…</span>
+        <div className="skeleton-block settings-skeleton-title" aria-hidden="true" />
+        <div className="settings-skeleton-rows" aria-hidden="true">
+          <div className="skeleton-block settings-skeleton-row" />
+          <div className="skeleton-block settings-skeleton-row" />
+          <div className="skeleton-block settings-skeleton-row short" />
+        </div>
+      </section>
+    )
+  }
+  if (error) {
+    return (
+      <section className="settings-card danger-zone settings-error-card" role="alert">
+        <AlertTriangle className="icon" aria-hidden="true" />
+        <div className="settings-error-copy">
+          <strong>无法读取{title}配置</strong>
+          <p>{error}</p>
+        </div>
+      </section>
+    )
+  }
   return data && <ConfigForm key={path} initial={data} path={path} title={title} thinking={thinking} />
 }
+
 function ConfigForm({
   initial,
   path,
@@ -39,6 +64,10 @@ function ConfigForm({
   const form = useRef<HTMLFormElement>(null)
   const [mode, setMode] = useState<ConfigMode>(initial.mode === 'custom' ? 'custom' : 'shared')
   const [models, setModels] = useState<Record<ConfigMode, string[]>>({ shared: [], custom: [] })
+  const [savedKey, setSavedKey] = useState<Record<ConfigMode, boolean>>({
+    shared: Boolean(initial.shared.hasApiKey),
+    custom: Boolean(initial.custom.hasApiKey),
+  })
   const [messages, setMessages] = useState<Record<ConfigMode, string>>({ shared: '', custom: '' })
   const [messageOk, setMessageOk] = useState<Record<ConfigMode, boolean>>({ shared: false, custom: false })
   const [busy, setBusy] = useState(false)
@@ -101,6 +130,7 @@ function ConfigForm({
         setMessage(names.length ? `已获取 ${names.length} 个模型` : '接口未返回模型列表')
       } else if (kind === 'save') {
         const input = form.current!.elements.namedItem(keyName) as HTMLInputElement
+        if (submittedKey) setSavedKey((previous) => ({ ...previous, [requestedMode]: true }))
         if (
           submittedKey &&
           sourceVersions.current[requestedMode] === sourceVersion &&
@@ -130,23 +160,24 @@ function ConfigForm({
       <div className="settings-card-heading">
         <div>
           <h2>{title}</h2>
-          <p>凭据只存服务器，留空表示沿用已保存密钥。</p>
+          <p>凭据仅存于服务器，留空表示沿用已保存密钥。</p>
+        </div>
+        <div className="api-source-selector" role="radiogroup" aria-label={`${title}配置来源`}>
+          {(['shared', 'custom'] as const).map((value) => (
+            <label className={`api-source-option${mode === value ? ' active' : ''}`} key={value}>
+              <input
+                type="radio"
+                name={`${path}-mode`}
+                value={value}
+                checked={mode === value}
+                onChange={() => setMode(value)}
+              />
+              <span>{value === 'shared' ? '使用共享 API' : '使用独立 API'}</span>
+            </label>
+          ))}
         </div>
       </div>
-      <div className="api-source-selector" role="radiogroup" aria-label={`${title}配置来源`}>
-        {(['shared', 'custom'] as const).map((value) => (
-          <label className="api-source-option" key={value}>
-            <input
-              type="radio"
-              name={`${path}-mode`}
-              value={value}
-              checked={mode === value}
-              onChange={() => setMode(value)}
-            />
-            <span>{value === 'shared' ? '使用共享 API' : '使用独立 API'}</span>
-          </label>
-        ))}
-      </div>
+
       {(['shared', 'custom'] as const).map((kind) => (
         <div className="api-source-fields" key={kind} hidden={mode !== kind} inert={mode !== kind}>
           <label>
@@ -159,21 +190,35 @@ function ConfigForm({
             />
           </label>
           <label>
-            API Key
+            <span className="field-label-row">
+              <span>API Key</span>
+              {savedKey[kind] && (
+                <span className="status-pill" data-tone="success">
+                  已保存 · 留空不修改
+                </span>
+              )}
+            </span>
             <input
               type="password"
               name={kind === 'shared' ? 'sharedApiKey' : 'apiKey'}
               autoComplete="new-password"
-              placeholder={initial[kind].hasApiKey ? '已保存，留空表示不修改' : '填写 API Key'}
+              placeholder={savedKey[kind] ? '已保存，留空表示不修改' : '填写 API Key'}
               onInput={() => changeSource(kind)}
             />
           </label>
-          <label>
-            模型
-            <input
-              name={kind === 'shared' ? 'sharedModel' : 'customModel'}
-              defaultValue={kind === 'shared' ? initial.sharedModel : initial.custom.model}
-            />
+          <div className="model-field-group">
+            <label htmlFor={`${path}-${kind}-model`}>模型</label>
+            <div className="model-input-row">
+              <input
+                id={`${path}-${kind}-model`}
+                name={kind === 'shared' ? 'sharedModel' : 'customModel'}
+                defaultValue={kind === 'shared' ? initial.sharedModel : initial.custom.model}
+              />
+              <button type="button" className="btn-tonal" disabled={busy} onClick={() => action('models')}>
+                <RefreshCw className="icon" aria-hidden="true" />
+                <span>自动获取模型</span>
+              </button>
+            </div>
             {!!models[kind].length && (
               <select
                 aria-label={`选择${title}模型`}
@@ -184,15 +229,16 @@ function ConfigForm({
                   if (event.target.value) input.value = event.target.value
                 }}
               >
-                <option value="">选择获取到的模型</option>
+                <option value="">选择获取到的模型（共 {models[kind].length} 个）</option>
                 {models[kind].map((model) => (
                   <option key={model}>{model}</option>
                 ))}
               </select>
             )}
-          </label>
+          </div>
         </div>
       ))}
+
       {thinking && (
         <label>
           思考强度
@@ -204,24 +250,28 @@ function ConfigForm({
           </select>
         </label>
       )}
-      <div className="settings-actions">
-        <button type="button" className="btn-ghost" disabled={busy} onClick={() => action('models')}>
-          自动获取模型
-        </button>
-        <button type="button" className="btn-ghost" disabled={busy} onClick={() => action('test')}>
+
+      <div className="settings-divider" />
+      <div className="settings-actions settings-actions-bar">
+        <button type="button" className="btn-outline" disabled={busy} onClick={() => action('test')}>
           测试连接
         </button>
-        <button className="btn" disabled={busy}>
-          保存
-        </button>
+        <div className="settings-actions-right">
+          {messages[mode] && (
+            <span
+              className="status-pill form-message"
+              data-tone={messageOk[mode] ? 'success' : 'danger'}
+              data-state={messageOk[mode] ? 'success' : 'error'}
+              role={messageOk[mode] ? 'status' : 'alert'}
+            >
+              {messages[mode]}
+            </span>
+          )}
+          <button className="btn" disabled={busy}>
+            保存
+          </button>
+        </div>
       </div>
-      <p
-        className="form-message"
-        data-state={messageOk[mode] ? 'success' : 'error'}
-        role={messageOk[mode] ? 'status' : 'alert'}
-      >
-        {messages[mode]}
-      </p>
     </form>
   )
 }

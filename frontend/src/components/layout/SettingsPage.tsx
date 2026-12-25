@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { Database, Globe, HardDrive, SlidersHorizontal, Sparkles, User } from 'lucide-react'
 import { BackLink } from './BackLink'
@@ -45,6 +45,15 @@ export function SettingsPage({
   children: ReactNode
 }) {
   const { pathname } = useLocation()
+  const activeMobilePillRef = useRef<HTMLAnchorElement>(null)
+
+  useEffect(() => {
+    const pill = activeMobilePillRef.current
+    const container = pill?.parentElement
+    if (!pill || !container || container.scrollWidth <= container.clientWidth) return
+    const targetLeft = pill.offsetLeft - (container.clientWidth - pill.offsetWidth) / 2
+    container.scrollTo({ left: Math.max(0, targetLeft), behavior: 'auto' })
+  }, [pathname])
 
   return (
     <div className={`settings-shell ${account ? 'account-page' : 'settings-page'}`}>
@@ -60,6 +69,7 @@ export function SettingsPage({
           return (
             <Link
               key={item.to}
+              ref={active ? activeMobilePillRef : undefined}
               to={item.to}
               className={`settings-subnav-pill${active ? ' active' : ''}`}
               aria-current={active ? 'page' : undefined}
