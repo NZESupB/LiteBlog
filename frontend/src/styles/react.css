@@ -1335,7 +1335,7 @@ form.settings-card {
 .auth-cover-scrim {
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(24, 16, 20, 0.14) 0%, rgba(24, 16, 20, 0.68) 100%);
+  background: linear-gradient(180deg, rgba(24, 16, 20, 0.24) 0%, rgba(24, 16, 20, 0.78) 100%);
 }
 .auth-cover-copy {
   position: absolute;
