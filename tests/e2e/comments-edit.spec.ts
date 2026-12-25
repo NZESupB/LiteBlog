@@ -157,6 +157,40 @@ test.beforeEach(async ({ page }) => {
   await login(page)
 })
 
+for (const width of [1280, 390]) {
+  test(`评论编辑期间保留展开列表与草稿（${width}px）`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const thread = await createThread(page)
+    await createComment(page.request, thread.postId, '较新的第三条评论')
+    await createComment(page.request, thread.postId, '最新的第四条评论')
+    await page.goto('/#/')
+    await page.reload()
+    const comments = page.locator('article.post').first().locator('.comments')
+    const toggle = comments.locator('.comments-toggle')
+    await toggle.click()
+    const row = commentRow(page, thread.root.id)
+    const input = await openEditor(row)
+    await input.fill('展开列表中的未保存草稿')
+    await expect(toggle).toBeDisabled()
+    await toggle.evaluate((node: HTMLButtonElement) => node.click())
+    await expect(input).toHaveValue('展开列表中的未保存草稿')
+    await row.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(toggle).toBeEnabled()
+    await toggle.click()
+    await expect(row).toHaveCount(0)
+    await toggle.click()
+    const reopened = await openEditor(row)
+    await reopened.fill('保存后的评论内容')
+    await row.getByRole('button', { name: '保存', exact: true }).click()
+    await expectBody(row, '保存后的评论内容')
+    await expect(toggle).toBeEnabled()
+    await toggle.click()
+    await expect(row).toHaveCount(0)
+    await toggle.click()
+    await expectBody(row, '保存后的评论内容')
+  })
+}
+
 for (const kind of ['根评论', '回复'] as const) {
   test(`EX-11 作者的 24 小时内${kind}显示编辑入口`, async ({ page }) => {
     const thread = await createThread(page)

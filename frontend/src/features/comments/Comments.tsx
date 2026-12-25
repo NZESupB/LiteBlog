@@ -438,6 +438,7 @@ export function Comments({
           type="button"
           className="comments-toggle"
           aria-expanded={expanded}
+          disabled={Boolean(session) || showForm}
           onClick={() => setExpanded((value) => !value)}
         >
           {expanded ? (
