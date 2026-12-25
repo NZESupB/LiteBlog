@@ -1,12 +1,9 @@
-/* 同一按钮从标题右侧吸附到月份栏，滚动时保留焦点。 */
+/* 相册页头右侧「照片特效」原生 Flex 入口（无负 margin 定位） */
 .effects-entry {
-  position: sticky;
-  top: calc(var(--header-h, 60px) + 6px);
-  height: 0;
-  z-index: 4;
   display: flex;
-  justify-content: flex-end;
-  align-items: flex-start;
+  align-items: center;
+  flex-shrink: 0;
+  padding-bottom: 4px;
 }
 .effects-entry button,
 .photo-effects button {
@@ -18,27 +15,35 @@
   font: 600 14px/1.3 var(--font-body);
   white-space: nowrap;
   min-height: 40px;
-  padding: 0 14px;
+  padding: 0 16px;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-effect, 140ms) var(--ease-effect, cubic-bezier(0.2, 0, 0, 1)),
+    border-color var(--dur-effect, 140ms) var(--ease-effect, cubic-bezier(0.2, 0, 0, 1)),
+    color var(--dur-effect, 140ms) var(--ease-effect, cubic-bezier(0.2, 0, 0, 1));
 }
 .effects-entry button {
   background: var(--accent-soft);
   color: var(--accent-deep);
-  border: 1px solid var(--accent-wash);
+  border: var(--hairline) solid var(--status-accent-border);
 }
-.effects-entry ~ .gallery-page .gallery-month-heading {
-  justify-content: flex-start;
-  align-items: center;
-  min-height: 52px;
+@media (hover: hover) and (pointer: fine) {
+  .effects-entry button:hover {
+    background: var(--accent-wash);
+  }
 }
-.gallery-heading:has(+ .effects-entry) {
-  padding-right: 120px;
+@media (hover: none), (pointer: coarse), (any-pointer: coarse), (max-width: 1023px) {
+  .effects-entry button,
+  .photo-effects button {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
-.gallery-heading + .effects-entry {
-  margin-top: -85px;
-  margin-bottom: 85px;
-}
+
 .photo-effects.app-dialog {
   --gold: #ffe1a4;
+  --island-bg: rgba(12, 18, 22, 0.72);
+  --island-border: rgba(255, 255, 255, 0.16);
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   background: radial-gradient(ellipse at 50% 62%, #12473e 0%, #062729 42%, #051519 76%, #040f16);
@@ -47,27 +52,31 @@
     max(18px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
   color-scheme: dark;
   overflow: hidden;
-  font-size: 14px;
+  font-size: var(--fs-footnote, 14px);
   user-select: none;
 }
 .photo-effects[data-layout='galaxy'] {
   --gold: #e4dcff;
+  --island-bg: rgba(14, 15, 32, 0.74);
   background: radial-gradient(ellipse at 50% 50%, #3c315c, #181d3f 40%, #0b1028 70%, #070b1c);
 }
 .photo-effects button {
   color: inherit;
-  background: #ffffff09;
-  border: 1px solid #ffffff30;
+  background: var(--island-bg);
+  border: 1px solid var(--island-border);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  backdrop-filter: blur(16px) saturate(150%);
 }
 .photo-effects button:disabled {
   opacity: 0.35;
   cursor: default;
 }
 .photo-effects button:enabled:not([aria-pressed='true']):hover {
-  background: #ffffff1c;
+  background: rgba(255, 255, 255, 0.16);
 }
 .photo-effects :focus-visible {
-  outline-color: var(--gold);
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
 }
 .photo-effects svg {
   width: 17px;
@@ -75,6 +84,8 @@
 }
 .effects-header,
 .effects-footer {
+  position: relative;
+  z-index: 2;
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
@@ -89,9 +100,11 @@
   justify-self: end;
 }
 .effects-count,
-.effects-footer {
-  color: #ffffffbf;
-  font-size: 13px;
+.effects-reduced-badge,
+.effects-hint {
+  color: rgba(255, 255, 255, 0.82);
+  font-size: var(--fs-caption, 12px);
+  font-variant-numeric: tabular-nums;
 }
 .effects-tabs,
 .effects-pages {
@@ -101,15 +114,19 @@
   font-variant-numeric: tabular-nums;
 }
 .effects-tabs {
-  padding: 3px;
-  border-radius: 32px;
-  background: #ffffff0d;
-  border: 1px solid #ffffff21;
+  padding: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--island-bg);
+  border: 1px solid var(--island-border);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  backdrop-filter: blur(16px) saturate(150%);
 }
 .effects-tabs button {
   background: none;
   border: 0;
   min-height: 36px;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 .effects-tabs button[aria-pressed='true'] {
   background: var(--gold);
@@ -153,10 +170,25 @@
   place-self: center;
   text-align: center;
   position: relative;
-}
-.effects-message button {
+  padding: 18px 24px;
+  border-radius: var(--r-lg, 20px);
+  background: var(--island-bg);
+  border: 1px solid var(--island-border);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
   display: flex;
-  margin: 16px auto;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.effects-message.is-error {
+  border-color: rgba(255, 133, 126, 0.45);
+  color: #ffb8b3;
+}
+.effects-message-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 .effects-footer .effects-retry {
   position: absolute;
@@ -165,6 +197,17 @@
   transform: translateX(-50%);
   background: #181b26;
   color: #fff;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .photo-effects.app-dialog {
+    --island-bg: #10161c;
+  }
+  .photo-effects button,
+  .effects-tabs,
+  .effects-message {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 @media (max-width: 680px), (max-height: 500px) {
   .photo-effects.app-dialog {
@@ -178,9 +221,12 @@
     gap: 6px;
   }
   .photo-effects button {
-    padding: 0 10px;
-    font-size: 13px;
-    gap: 4px;
+    padding: 0 12px;
+    font-size: var(--fs-footnote, 14px);
+    gap: 5px;
+  }
+  .effects-tabs button {
+    min-height: 44px;
   }
   .effects-pages {
     gap: 6px;

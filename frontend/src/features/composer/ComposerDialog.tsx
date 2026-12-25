@@ -33,19 +33,25 @@ import { formatDuration } from '../../native/media.js'
 import { formatVideoBytes, formatVideoElapsed } from '../../native/video-upload.js'
 import type { ComposerService, DraftMedia } from './types'
 
-const tools = [
-  ['bold', '加粗 (⌘B)', Bold],
-  ['italic', '斜体 (⌘I)', Italic],
-  ['strikethrough', '删除线', Strikethrough],
-  ['heading', '标题', Heading],
-  ['quote', '引用', Quote],
-  ['code-inline', '行内代码', Code],
-  ['code-block', '代码块', SquareCode],
-  ['list-ul', '无序列表', List],
-  ['list-ol', '有序列表', ListOrdered],
-  ['tasklist', '任务列表', ListChecks],
-  ['link', '链接 (⌘K)', Link],
-  ['emoji', '表情', Smile],
+const toolGroups = [
+  [
+    ['bold', '加粗 (⌘B)', Bold],
+    ['italic', '斜体 (⌘I)', Italic],
+    ['strikethrough', '删除线', Strikethrough],
+    ['heading', '标题', Heading],
+  ],
+  [
+    ['quote', '引用', Quote],
+    ['code-inline', '行内代码', Code],
+    ['code-block', '代码块', SquareCode],
+    ['list-ul', '无序列表', List],
+    ['list-ol', '有序列表', ListOrdered],
+    ['tasklist', '任务列表', ListChecks],
+  ],
+  [
+    ['link', '链接 (⌘K)', Link],
+    ['emoji', '表情', Smile],
+  ],
 ] as const
 export default function ComposerDialog({ post, origin }: { post: Post | null; origin: HTMLElement | null }) {
   const { site, closeComposer, changed, toast } = useApp()
@@ -181,27 +187,41 @@ function ComposerForm({
     >
       <div className="compose-heading">
         <span>{editing ? '编辑这段日常' : '今天，有什么想记住的？'}</span>
-        <span className="draft-save-state" aria-live="polite">
-          {state.restoring
-            ? '正在恢复草稿…'
-            : state.saved
-              ? '正文已保存到此浏览器'
-              : '正文未能保存到此浏览器'}
+        <span
+          className="draft-save-state"
+          data-state={state.restoring ? 'restoring' : state.saved ? 'saved' : 'unsaved'}
+          aria-live="polite"
+        >
+          {state.restoring && <span className="pulse-dot" aria-hidden="true" />}
+          <span>
+            {state.restoring
+              ? '正在恢复草稿…'
+              : state.saved
+                ? '正文已保存到此浏览器'
+                : '正文未能保存到此浏览器'}
+          </span>
         </span>
       </div>
       <div ref={toolbar} className="md-toolbar" role="toolbar" aria-label="Markdown 格式">
-        {tools.map(([action, label, Icon]) => (
-          <button
-            type="button"
-            key={action}
-            data-md={action}
-            data-tooltip={label}
-            aria-label={label}
-            disabled={state.busy}
-          >
-            <Icon className="icon" />
-          </button>
-        ))}
+        <div className="md-toolbar-rail">
+          {toolGroups.map((group, groupIndex) => (
+            <div className="md-group" key={groupIndex}>
+              {groupIndex > 0 && <span className="md-sep" aria-hidden="true" />}
+              {group.map(([action, label, Icon]) => (
+                <button
+                  type="button"
+                  key={action}
+                  data-md={action}
+                  data-tooltip={label}
+                  aria-label={label}
+                  disabled={state.busy}
+                >
+                  <Icon className="icon" />
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
         <span className="ai-tools" role="group" aria-label="AI 工具">
           <button
             type="button"
@@ -209,7 +229,11 @@ function ComposerForm({
             disabled={state.busy || state.polish.running}
             onClick={() => service.polish()}
           >
-            <Sparkles className="icon" />
+            {state.polish.running ? (
+              <span className="pulse-dot" aria-hidden="true" />
+            ) : (
+              <Sparkles className="icon" />
+            )}
             <span>{state.polish.running ? '优化中…' : 'AI 优化'}</span>
           </button>
           <button
@@ -218,7 +242,11 @@ function ComposerForm({
             disabled={state.busy || state.restoring || activeTask || state.imageBusy}
             onClick={() => service.imageAction('start')}
           >
-            <Image className="icon" />
+            {activeTask || state.imageBusy ? (
+              <span className="pulse-dot" aria-hidden="true" />
+            ) : (
+              <Image className="icon" />
+            )}
             <span>AI 配图</span>
           </button>
         </span>

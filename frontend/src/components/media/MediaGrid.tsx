@@ -1,9 +1,16 @@
 import { useEffect, useRef } from 'react'
 import { Play, X } from 'lucide-react'
-import type { Media } from '../../lib/types'
+import { parseTime, type Media } from '../../lib/types'
 import { useApp } from '../../app/AppProviders'
 import { playInlineVideo, stopInlineVideo, preloadInlineVideoPlayer } from '../../native/inline-video.js'
 import { openLightbox, closeLightbox } from '../../native/lightbox.js'
+
+function formatTileDate(value?: string) {
+  if (!value) return ''
+  const date = parseTime(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return `${date.getMonth() + 1}月${date.getDate()}日`
+}
 
 export function MediaGrid({ items, gallery = false }: { items: Media[]; gallery?: boolean }) {
   const { toast } = useApp()
@@ -34,6 +41,7 @@ function MediaTile({ item, photos, gallery }: { item: Media; photos: Media[]; ga
   const { toast } = useApp()
   const video = item.type === 'video',
     poster = video ? item.poster : item.url
+  const shortDate = gallery ? formatTileDate(item.created_at) : ''
   return (
     <div
       ref={ref}
@@ -59,8 +67,14 @@ function MediaTile({ item, photos, gallery }: { item: Media; photos: Media[]; ga
           LIVE
         </span>
       )}
-      {gallery && <span className="media-caption">{item.author}</span>}
+      {gallery && (item.author || shortDate) && (
+        <span className="media-caption">
+          <span className="media-caption-author">{item.author}</span>
+          {shortDate && <span className="media-caption-date">{shortDate}</span>}
+        </span>
+      )}
       <button
+        type="button"
         className="media-hit"
         aria-label={video ? '播放视频' : '查看照片'}
         onClick={(event) => {
@@ -77,7 +91,13 @@ function MediaTile({ item, photos, gallery }: { item: Media; photos: Media[]; ga
       {video && (
         <>
           <div className="media-player" hidden />
-          <button className="media-collapse" aria-label="收起视频" hidden onClick={() => stopInlineVideo()}>
+          <button
+            type="button"
+            className="media-collapse"
+            aria-label="收起视频"
+            hidden
+            onClick={() => stopInlineVideo()}
+          >
             <X className="icon" />
           </button>
         </>

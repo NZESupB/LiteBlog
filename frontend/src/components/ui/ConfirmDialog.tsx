@@ -1,25 +1,31 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { errorMessage } from '../../lib/types'
 import { createDialog } from '../../native/ui/dialog.js'
 import { animatePresence, motionTiming } from '../../native/ui/motion.js'
 
-interface ConfirmDialogProps {
+export interface ConfirmDialogProps {
   title: string
   description: string
+  /** 可选的影响对象与后果补充说明区块 */
+  detail?: ReactNode
   confirmLabel: string
-  cancelLabel: string
+  cancelLabel?: string
   busyLabel?: string
-  onConfirm: () => Promise<void>
+  /** 默认 danger，用于全站高危确认；普通确认可传 accent */
+  tone?: 'danger' | 'accent'
+  onConfirm: () => void | Promise<void>
   onClose: (confirmed: boolean) => void
 }
 
 export function ConfirmDialog({
   title,
   description,
+  detail,
   confirmLabel,
-  cancelLabel,
+  cancelLabel = '取消',
   busyLabel = '正在丢弃…',
+  tone = 'danger',
   onConfirm,
   onClose,
 }: ConfirmDialogProps) {
@@ -101,6 +107,7 @@ export function ConfirmDialog({
       <div ref={surface} className="confirm-dialog">
         <h2 id={`${id}-title`}>{title}</h2>
         <p id={`${id}-description`}>{description}</p>
+        {detail && <div className="confirm-detail">{detail}</div>}
         {error && (
           <p className="form-error" role="alert">
             {error}
@@ -109,7 +116,7 @@ export function ConfirmDialog({
         <div className="confirm-actions">
           <button
             ref={cancel}
-            className="btn-ghost"
+            className="btn-outline"
             type="button"
             disabled={busy}
             onClick={() => actions.current.cancel()}
@@ -117,7 +124,7 @@ export function ConfirmDialog({
             {cancelLabel}
           </button>
           <button
-            className="btn confirm-destructive"
+            className={tone === 'danger' ? 'btn confirm-destructive' : 'btn'}
             type="button"
             disabled={busy}
             onClick={() => actions.current.confirm()}
