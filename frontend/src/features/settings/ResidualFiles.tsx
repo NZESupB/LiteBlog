@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { CheckCircle2, Search } from 'lucide-react'
 import { api, json } from '../../lib/api'
 import { useAsyncAction } from '../../lib/use-async-action'
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
@@ -74,23 +75,51 @@ export function ResidualFiles() {
 
   return (
     <section className="card settings-card residual-card">
-      <div className="settings-card-heading">
+      <div className="settings-card-heading residual-card-heading">
         <div>
-          <h2>
-            残留文件清理
+          <div className="residual-title-row">
+            <h2>残留文件清理</h2>
             <InfoHint label="匹配规则">
               按记录匹配已取消的视频和配图任务、已结束草稿的待引用文件、已取消任务的视频暂存；再扫描本地
               uploads 目录中没有任何记录且超过 24
               小时的媒体文件。被动态引用、属于进行中任务或未结束草稿的文件不会列出。WebDAV
               只按记录匹配，不遍历目录。
             </InfoHint>
-          </h2>
+          </div>
           <p>找出已取消项目留下的文件，确认后再删除。</p>
         </div>
+        <button
+          ref={scanButton}
+          type="button"
+          className="btn-tonal residual-scan-btn"
+          disabled={busy}
+          onClick={() =>
+            void run(async () => {
+              await refresh()
+            })
+          }
+        >
+          <Search className="icon" aria-hidden="true" />
+          <span>{busy ? '正在扫描…' : scan ? '重新扫描' : '扫描残留文件'}</span>
+        </button>
       </div>
-      {scan && !items.length && !scan.warnings.length && <p className="storage-hint">没有发现残留文件。</p>}
+
+      {scan && !items.length && !scan.warnings.length && (
+        <div className="residual-empty" role="status">
+          <span className="status-pill" data-tone="success">
+            <CheckCircle2 className="icon" aria-hidden="true" />
+            <span>未发现残留文件</span>
+          </span>
+          <p>当前已扫描范围内没有需要清理的遗留文件。</p>
+        </div>
+      )}
       {scan?.warnings.map((warning) => (
-        <p key={warning} className="form-message" data-state="warning" role="status">
+        <p
+          key={warning}
+          className="form-message settings-feedback-banner is-warning"
+          data-state="warning"
+          role="status"
+        >
           {warning}
         </p>
       ))}
@@ -101,7 +130,7 @@ export function ResidualFiles() {
           </legend>
           <ul className="residual-list">
             {group.list.map((item) => (
-              <li key={item.id}>
+              <li key={item.id} className="residual-row-card">
                 <label className="row residual-item">
                   <input
                     type="checkbox"
@@ -110,8 +139,10 @@ export function ResidualFiles() {
                     onChange={(event) => toggle(item.id, event.currentTarget.checked)}
                   />
                   <span className="residual-body">
-                    <span className="residual-reason">{item.reason}</span>
-                    <span className="residual-path">{item.location}</span>
+                    <span className="residual-primary">
+                      <span className="residual-filename">{item.filename}</span>
+                      <span className="status-pill">{item.reason}</span>
+                    </span>
                     <span className="residual-meta">
                       {[
                         item.backend === 'webdav' ? 'WebDAV' : '本地',
@@ -124,6 +155,10 @@ export function ResidualFiles() {
                     </span>
                   </span>
                 </label>
+                <details className="residual-path-details">
+                  <summary>查看完整路径</summary>
+                  <code className="residual-path">{item.location}</code>
+                </details>
               </li>
             ))}
           </ul>
@@ -134,21 +169,11 @@ export function ResidualFiles() {
           共 {scan.total} 个，这里列出前 {items.length} 个；删除后重新扫描可继续处理。
         </p>
       )}
-      <div className="settings-actions">
-        <button
-          ref={scanButton}
-          type="button"
-          className="btn-ghost"
-          disabled={busy}
-          onClick={() =>
-            void run(async () => {
-              await refresh()
-            })
-          }
-        >
-          {busy ? '正在扫描…' : scan ? '重新扫描' : '开始扫描'}
-        </button>
-        {items.length > 0 && (
+      {items.length > 0 && (
+        <div className="settings-actions settings-actions-bar residual-footer">
+          <span className="residual-summary">
+            已选 <strong>{chosen.length}</strong> 项 · {formatBytes(chosenBytes)}
+          </span>
           <button
             type="button"
             className="btn confirm-destructive"
@@ -160,11 +185,17 @@ export function ResidualFiles() {
           >
             删除所选（{chosen.length}）
           </button>
-        )}
-      </div>
-      <p className="form-message" data-state={ok ? 'success' : 'error'} role={ok ? 'status' : 'alert'}>
-        {message}
-      </p>
+        </div>
+      )}
+      {message && (
+        <p
+          className={`form-message settings-feedback-banner${ok ? ' is-success' : ' is-error'}`}
+          data-state={ok ? 'success' : 'error'}
+          role={ok ? 'status' : 'alert'}
+        >
+          {message}
+        </p>
+      )}
       {confirming && (
         <ConfirmDialog
           title={`永久删除 ${chosen.length} 个文件？`}

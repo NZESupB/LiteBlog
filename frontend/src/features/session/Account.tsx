@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { AlertCircle, ChevronRight } from 'lucide-react'
 import { useApp } from '../../app/AppProviders'
 import { api, json } from '../../lib/api'
 import { errorMessage } from '../../lib/types'
@@ -8,53 +9,81 @@ import { createViewScope } from '../../native/views/scope.js'
 import { SettingsPage } from '../../components/layout/SettingsPage'
 import { Avatar } from '../../components/Avatar'
 
+function computeTogetherDays(anniversary: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(anniversary)) return null
+  const now = new Date()
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const start = new Date(`${anniversary}T00:00:00`).getTime()
+  if (Number.isNaN(start)) return null
+  const days = Math.floor((midnight - start) / 86400000) + 1
+  return days > 0 ? days : null
+}
+
 export function Login() {
   const { site, refresh, changed } = useApp(),
     navigate = useNavigate()
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false)
   if (site.user) return <Navigate to="/" replace />
+  const days = computeTogetherDays(site.anniversary)
   return (
-    <section className="card auth-card">
-      <p className="eyebrow">WELCOME HOME</p>
-      <h1>欢迎回来</h1>
-      <form
-        onSubmit={async (event) => {
-          event.preventDefault()
-          if (busy) return
-          const values = new FormData(event.currentTarget)
-          setBusy(true)
-          setError('')
-          try {
-            await json('/api/login', 'POST', Object.fromEntries(values))
-            await refresh()
-            changed()
-            navigate('/', { replace: true })
-          } catch (error) {
-            setError(errorMessage(error))
-          } finally {
-            setBusy(false)
-          }
-        }}
-      >
-        <label>
-          登录账号
-          <input name="username" autoComplete="username" required />
-        </label>
-        <label>
-          密码
-          <input name="password" type="password" autoComplete="current-password" required />
-        </label>
-        <p role="alert" className="form-error">
-          {error}
-        </p>
-        <button className="btn" disabled={busy}>
-          {busy ? '登录中…' : '登录'}
-        </button>
-      </form>
-    </section>
+    <div className="login-page">
+      <section className="auth-card" aria-label="登录">
+        <div className="auth-cover">
+          <img src="/images/journal-cover.jpg" alt="" />
+          <div className="auth-cover-scrim" aria-hidden="true" />
+          <div className="auth-cover-copy">
+            <span className="auth-cover-brand">{site.title}</span>
+            <p className="auth-cover-meta">{days ? `已共同走过第 ${days} 天 · ` : ''}记录日常 · 珍藏光影</p>
+          </div>
+        </div>
+        <div className="auth-form-panel">
+          <p className="eyebrow">WELCOME HOME</p>
+          <h1>欢迎回来</h1>
+          <p className="auth-subtitle">登录以记录与回看属于你们的每一天。</p>
+          <form
+            onSubmit={async (event) => {
+              event.preventDefault()
+              if (busy) return
+              const values = new FormData(event.currentTarget)
+              setBusy(true)
+              setError('')
+              try {
+                await json('/api/login', 'POST', Object.fromEntries(values))
+                await refresh()
+                changed()
+                navigate('/', { replace: true })
+              } catch (error) {
+                setError(errorMessage(error))
+              } finally {
+                setBusy(false)
+              }
+            }}
+          >
+            <label>
+              登录账号
+              <input name="username" autoComplete="username" required />
+            </label>
+            <label>
+              密码
+              <input name="password" type="password" autoComplete="current-password" required />
+            </label>
+            {error && (
+              <p role="alert" className="form-error auth-error-box">
+                <AlertCircle className="icon" aria-hidden="true" />
+                <span>{error}</span>
+              </p>
+            )}
+            <button className="btn auth-submit" disabled={busy}>
+              {busy ? '登录中…' : '登录'}
+            </button>
+          </form>
+        </div>
+      </section>
+    </div>
   )
 }
+
 export function Account() {
   const { site, refresh, toast } = useApp(),
     location = useLocation()
@@ -113,16 +142,44 @@ export function Account() {
           </div>
         </div>
         <div className="account-avatar-row">
-          <Avatar name={user.name} url={user.avatarUrl} />
-          <button
-            ref={avatarButton}
-            className="btn-ghost"
-            type="button"
-            disabled={avatarBusy}
-            onClick={() => avatarInput.current?.click()}
-          >
-            更换头像
-          </button>
+          <Avatar name={user.name} url={user.avatarUrl} className="account-avatar-preview" />
+          <div className="account-avatar-actions">
+            <div className="account-avatar-buttons">
+              <button
+                ref={avatarButton}
+                className="btn-tonal"
+                type="button"
+                disabled={avatarBusy}
+                onClick={() => avatarInput.current?.click()}
+              >
+                {avatarBusy ? '处理中…' : '更换头像'}
+              </button>
+              {user.avatarUrl && (
+                <button
+                  type="button"
+                  disabled={avatarBusy}
+                  className="btn-ghost account-avatar-remove"
+                  onClick={async () => {
+                    if (avatarBusy) return
+                    setAvatarBusy(true)
+                    try {
+                      await api('/api/profile/avatar', { method: 'DELETE' })
+                      await refresh()
+                      avatarButton.current?.focus({ preventScroll: true })
+                      toast('头像已移除')
+                    } catch (error) {
+                      toast(errorMessage(error))
+                    } finally {
+                      setAvatarBusy(false)
+                    }
+                  }}
+                >
+                  移除头像
+                </button>
+              )}
+            </div>
+            <span className="account-avatar-hint">支持常见图片格式，裁切为正方形展示。</span>
+          </div>
           <input
             ref={avatarInput}
             aria-label="头像文件"
@@ -154,29 +211,6 @@ export function Account() {
               )
             }}
           />
-          {user.avatarUrl && (
-            <button
-              type="button"
-              disabled={avatarBusy}
-              className="btn-ghost"
-              onClick={async () => {
-                if (avatarBusy) return
-                setAvatarBusy(true)
-                try {
-                  await api('/api/profile/avatar', { method: 'DELETE' })
-                  await refresh()
-                  avatarButton.current?.focus({ preventScroll: true })
-                  toast('头像已移除')
-                } catch (error) {
-                  toast(errorMessage(error))
-                } finally {
-                  setAvatarBusy(false)
-                }
-              }}
-            >
-              移除头像
-            </button>
-          )}
         </div>
       </section>
       <form className="card settings-card" onSubmit={(event) => submit(event, '/api/profile')}>
@@ -186,28 +220,33 @@ export function Account() {
             <p>登录账号用于登录，显示名称会出现在日常与评论中。</p>
           </div>
         </div>
-        <label>
-          登录账号
-          <input name="username" defaultValue={user.username} maxLength={24} required />
-        </label>
-        <label>
-          显示名称
-          <input name="displayName" defaultValue={user.displayName || user.name} maxLength={24} required />
-        </label>
-        <div className="settings-actions">
+        <div className="settings-field-grid">
+          <label>
+            登录账号
+            <input name="username" defaultValue={user.username} maxLength={24} required />
+          </label>
+          <label>
+            显示名称
+            <input name="displayName" defaultValue={user.displayName || user.name} maxLength={24} required />
+          </label>
+        </div>
+        <div className="settings-actions settings-actions-bar">
+          <div className="settings-status-slot">
+            {messages['/api/profile']?.text && (
+              <span
+                className="status-pill form-message"
+                data-tone={messages['/api/profile'].ok ? 'success' : 'danger'}
+                data-state={messages['/api/profile'].ok ? 'success' : 'error'}
+                role={messages['/api/profile'].ok ? 'status' : 'alert'}
+              >
+                {messages['/api/profile'].text}
+              </span>
+            )}
+          </div>
           <button className="btn" disabled={Boolean(busy)}>
             {busy === '/api/profile' ? '保存中…' : '保存资料'}
           </button>
         </div>
-        {messages['/api/profile']?.text && (
-          <p
-            className="form-message"
-            data-state={messages['/api/profile'].ok ? 'success' : 'error'}
-            role={messages['/api/profile'].ok ? 'status' : 'alert'}
-          >
-            {messages['/api/profile'].text}
-          </p>
-        )}
       </form>
       <form className="card settings-card" onSubmit={(event) => submit(event, '/api/password')}>
         <div className="settings-card-heading">
@@ -216,32 +255,38 @@ export function Account() {
             <p>新密码至少 6 位，请使用与其他网站不同的密码。</p>
           </div>
         </div>
-        <label>
-          原密码
-          <input name="oldPassword" type="password" autoComplete="current-password" required />
-        </label>
-        <label>
-          新密码
-          <input name="newPassword" type="password" autoComplete="new-password" minLength={6} required />
-        </label>
-        <div className="settings-actions">
+        <div className="settings-field-grid">
+          <label>
+            原密码
+            <input name="oldPassword" type="password" autoComplete="current-password" required />
+          </label>
+          <label>
+            新密码
+            <input name="newPassword" type="password" autoComplete="new-password" minLength={6} required />
+          </label>
+        </div>
+        <div className="settings-actions settings-actions-bar">
+          <div className="settings-status-slot">
+            {messages['/api/password']?.text && (
+              <span
+                className="status-pill form-message"
+                data-tone={messages['/api/password'].ok ? 'success' : 'danger'}
+                data-state={messages['/api/password'].ok ? 'success' : 'error'}
+                role={messages['/api/password'].ok ? 'status' : 'alert'}
+              >
+                {messages['/api/password'].text}
+              </span>
+            )}
+          </div>
           <button className="btn" disabled={Boolean(busy)}>
             {busy === '/api/password' ? '修改中…' : '修改密码'}
           </button>
         </div>
-        {messages['/api/password']?.text && (
-          <p
-            className="form-message"
-            data-state={messages['/api/password'].ok ? 'success' : 'error'}
-            role={messages['/api/password'].ok ? 'status' : 'alert'}
-          >
-            {messages['/api/password'].text}
-          </p>
-        )}
       </form>
       {!settings && (
         <Link className="account-settings-link" to="/settings">
-          管理站点设置
+          <span>管理站点设置</span>
+          <ChevronRight size={16} aria-hidden="true" />
         </Link>
       )}
     </SettingsPage>
