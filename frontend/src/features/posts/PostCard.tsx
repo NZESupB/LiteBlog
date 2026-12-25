@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { MessageCircle, Pencil, Trash2 } from 'lucide-react'
+import { Lock, MessageCircle, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { useApp, usePostMenu } from '../../app/AppProviders'
@@ -8,6 +8,7 @@ import { api, json } from '../../lib/api'
 import { parseTime, errorMessage, type Post, type Reaction } from '../../lib/types'
 import { MediaGrid } from '../../components/media/MediaGrid'
 import { Avatar } from '../../components/Avatar'
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { Comments } from '../comments/Comments'
 import { revealElement, disposeAnimations } from '../../native/ui/motion.js'
 import { Presence } from '../../components/layout/Presence'
@@ -29,11 +30,12 @@ const FALLBACK_REACTIONS = [
 ]
 
 // 时间轴分页追加时既有 post 引用不变；memo 让新页加载、月份高亮切换等父级更新不再重渲染整列卡片。
-export const PostCard = memo(function PostCard({ post }: { post: Post }) {
+export const PostCard = memo(function PostCard({ post, single = false }: { post: Post; single?: boolean }) {
   const { site, compose, changed, toast } = useApp()
   const { menu, setPostMenuId } = usePostMenu(post.id)
   const location = useLocation()
   const [comments, setComments] = useState(0)
+  const [deleteOpen, setDeleteOpen] = useState(false)
   const [reactions, setReactions] = useState(post.reactions)
   const [prevReactions, setPrevReactions] = useState(post.reactions)
   if (post.reactions !== prevReactions) {
@@ -94,7 +96,7 @@ export const PostCard = memo(function PostCard({ post }: { post: Post }) {
     [post.id, setPostMenuId],
   )
   return (
-    <article className="card post" ref={ref}>
+    <article className={`card post${single ? ' post-single' : ''}`} ref={ref}>
       <div className="post-head">
         <Avatar name={post.author} url={post.avatarUrl} />
         <div className="post-meta">
@@ -117,7 +119,7 @@ export const PostCard = memo(function PostCard({ post }: { post: Post }) {
               setPostMenuId(menu ? null : post.id)
             }}
           >
-            更多
+            <MoreHorizontal className="icon" size={18} aria-hidden="true" />
           </button>
           <Presence
             open={menu}
@@ -151,19 +153,13 @@ export const PostCard = memo(function PostCard({ post }: { post: Post }) {
                   <Pencil className="icon" />
                   <span>编辑</span>
                 </button>
+                <div className="post-menu-divider" role="separator" />
                 <button
                   type="button"
-                  className="post-menu-comment"
-                  onClick={async () => {
-                    if (!confirm('确定删除这段日常吗？')) return
+                  className="post-menu-comment is-danger"
+                  onClick={() => {
                     setPostMenuId(null)
-                    more.current?.focus({ preventScroll: true })
-                    try {
-                      await api(`/api/posts/${post.id}`, { method: 'DELETE' })
-                      changed()
-                    } catch (error) {
-                      toast(errorMessage(error))
-                    }
+                    setDeleteOpen(true)
                   }}
                 >
                   <Trash2 className="icon" />
@@ -201,29 +197,74 @@ export const PostCard = memo(function PostCard({ post }: { post: Post }) {
           }}
         />
       )}
-      {!textVisible && <p className="private-tip">该内容仅登录后可见</p>}
+      {!textVisible && (
+        <p className="private-tip">
+          <Lock className="icon" size={14} aria-hidden="true" />
+          <span>该内容仅登录后可见</span>
+        </p>
+      )}
       <MediaGrid items={post.images} />
-      {!!reactions.length && (
-        <div className="reactions">
-          {reactions.map((reaction) => (
+      {(reactions.length > 0 || (textVisible && site.user)) && (
+        <div className="post-foot">
+          {!!reactions.length && (
+            <div className="reactions">
+              {reactions.map((reaction) => (
+                <button
+                  type="button"
+                  className={`reaction${reaction.reacted ? ' active' : ''}`}
+                  key={reaction.emoji}
+                  aria-pressed={reaction.reacted}
+                  disabled={!site.user}
+                  onClick={() => react(reaction.emoji)}
+                >
+                  <span>{reaction.emoji}</span>
+                  <small>{reaction.count}</small>
+                </button>
+              ))}
+            </div>
+          )}
+          {textVisible && site.user && (
             <button
-              className={`reaction${reaction.reacted ? ' active' : ''}`}
-              key={reaction.emoji}
-              aria-pressed={reaction.reacted}
-              disabled={!site.user}
-              onClick={() => react(reaction.emoji)}
+              type="button"
+              className="post-comment-trigger"
+              onClick={() => setComments((value) => value + 1)}
             >
-              {reaction.emoji} {reaction.count}
+              <MessageCircle className="icon" size={15} aria-hidden="true" />
+              <span>写评论</span>
             </button>
-          ))}
+          )}
         </div>
       )}
       {textVisible && (
         <Comments
           post={post}
+          single={single}
           composing={comments > 0}
           focusRequest={comments}
           onClose={() => setComments(0)}
+        />
+      )}
+      {deleteOpen && (
+        <ConfirmDialog
+          title="确定删除这段日常吗？"
+          description="删除后将无法恢复这段日常及其配图和评论。"
+          detail={
+            post.content
+              ? `内容摘要：${post.content.slice(0, 60)}${post.content.length > 60 ? '…' : ''}`
+              : undefined
+          }
+          confirmLabel="删除日常"
+          cancelLabel="取消"
+          busyLabel="正在删除…"
+          tone="danger"
+          onConfirm={async () => {
+            await api(`/api/posts/${post.id}`, { method: 'DELETE' })
+            changed()
+          }}
+          onClose={() => {
+            setDeleteOpen(false)
+            more.current?.focus({ preventScroll: true })
+          }}
         />
       )}
     </article>
