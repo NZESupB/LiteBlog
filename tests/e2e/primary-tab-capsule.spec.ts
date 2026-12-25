@@ -6,13 +6,13 @@ type NavCall = { initialLeft: number; duration?: number }
 
 declare global {
   interface Window {
-    __capsuleProbe: { nav: NavCall[] }
+    __capsuleProbe: { nav: NavCall[]; slowmo: number }
   }
 }
 
 async function installProbe(page: Page) {
   await page.addInitScript(() => {
-    const probe = { nav: [] as NavCall[] }
+    const probe = { nav: [] as NavCall[], slowmo: 1 }
     ;(window as unknown as { __capsuleProbe: typeof probe }).__capsuleProbe = probe
     document.addEventListener(
       'load',
@@ -26,6 +26,11 @@ async function installProbe(page: Page) {
             probe.nav.push({
               initialLeft: node.getBoundingClientRect().left,
               duration: (options as { duration?: number }).duration,
+            })
+            // 只拉长测试中的实际播放时长，录到的 duration 仍是应用传入的真实时长。
+            return (original as unknown as (...args: unknown[]) => unknown)(node, values, {
+              ...options,
+              duration: ((options as { duration?: number }).duration ?? 0) * probe.slowmo,
             })
           }
           return (original as unknown as (...args: unknown[]) => unknown)(node, values, options)
@@ -74,14 +79,16 @@ test('审查 P2 连点打断时胶囊从被打断的实际位置接续，而不�
     const link = (href: string) => document.querySelector(`.nav-segments a[href="${href}"]`) as HTMLElement
     const timelineLeft = link('#/').getBoundingClientRect().left
     const galleryLeft = link('#/gallery').getBoundingClientRect().left
+    const probe = (window as unknown as { __capsuleProbe: { nav: NavCall[]; slowmo: number } }).__capsuleProbe
+    // 180ms 的 out 缓动前几帧就滑过大半，固定等三帧会随机器帧耗时逼近终点；拉长播放让「中途」稳定可测。
+    probe.slowmo = 16
     link('#/gallery').click()
-    // 让第一段只走一部分（180ms 中的前几帧），再反向点回去
+    // 让第一段只走一部分，再反向点回去
     for (let i = 0; i < 3; i++) await frame()
     const mid = capsule().getBoundingClientRect().left
     link('#/').click()
     // hash 路由的更新不是离散事件，第二段的布局副作用要等一帧才跑完
     for (let i = 0; i < 2; i++) await frame()
-    const probe = (window as unknown as { __capsuleProbe: { nav: NavCall[] } }).__capsuleProbe
     return { timelineLeft, galleryLeft, mid, nav: probe.nav.map((call) => ({ ...call })) }
   })
 
