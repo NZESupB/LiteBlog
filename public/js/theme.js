@@ -8,8 +8,8 @@
     { id: 'light', name: '浅色' },
     { id: 'dark', name: '深色' },
   ]
-  // 浏览器界面(状态栏/地址栏)颜色,随明暗切换
-  const chromeColor = { light: '#fff8fa', dark: '#000000' }
+  // 浏览器界面(状态栏/地址栏)颜色,随明暗切换（浅色对齐暖云母画布，深色保持 #000000 维持回归契约）
+  const chromeColor = { light: '#f7f4f1', dark: '#000000' }
   const query = window.matchMedia?.('(prefers-color-scheme: dark)')
   const normalize = (id) => choices.find((choice) => choice.id === id) || choices[0]
   const resolve = (id) => (id === 'system' ? (query?.matches ? 'dark' : 'light') : id)

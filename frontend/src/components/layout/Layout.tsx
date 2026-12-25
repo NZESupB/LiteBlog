@@ -4,7 +4,7 @@ import { Bell, Heart, Image, List, LogOut, Settings, User } from 'lucide-react'
 import { useApp } from '../../app/AppProviders'
 import { api } from '../../lib/api'
 import { JOURNAL_WRITE_ANCHOR_ID } from '../../lib/dom-ids'
-import { errorMessage, type Notice } from '../../lib/types'
+import { errorMessage, parseTime, type Notice } from '../../lib/types'
 import { NotificationToggle } from '../../features/settings/Settings'
 import { Presence } from './Presence'
 import { WriteIcon } from '../WriteIcon'
@@ -20,6 +20,32 @@ import {
   prefersReducedMotion,
 } from '../../native/ui/motion.js'
 
+type LayoutTrack = 'reading' | 'gallery' | 'settings' | 'auth'
+
+function getLayoutTrack(pathname: string): LayoutTrack {
+  if (pathname === '/gallery') return 'gallery'
+  if (pathname === '/login') return 'auth'
+  if (pathname === '/account' || pathname === '/settings' || pathname.startsWith('/settings/')) {
+    return 'settings'
+  }
+  return 'reading'
+}
+
+function formatRelativeNoticeTime(value: string): string {
+  const timestamp = parseTime(value).getTime()
+  if (Number.isNaN(timestamp)) return ''
+  const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000))
+  if (diffSec < 60) return '刚刚'
+  const diffMin = Math.floor(diffSec / 60)
+  if (diffMin < 60) return `${diffMin} 分钟前`
+  const diffHour = Math.floor(diffMin / 60)
+  if (diffHour < 24) return `${diffHour} 小时前`
+  const diffDay = Math.floor(diffHour / 24)
+  if (diffDay < 7) return `${diffDay} 天前`
+  const date = new Date(timestamp)
+  return `${date.getMonth() + 1}月${date.getDate()}日`
+}
+
 export function Layout({ children }: { children: React.ReactNode }) {
   const { site, compose, notifications, refresh, changed, toast } = useApp()
   const location = useLocation(),
@@ -28,6 +54,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
     sentinel = useRef<HTMLDivElement>(null)
   const segments = useRef<HTMLDivElement>(null)
   const capsule = useRef<HTMLSpanElement>(null)
+  const bellBtnRef = useRef<HTMLButtonElement>(null)
+  const userBtnRef = useRef<HTMLButtonElement>(null)
   // 切换前胶囊的真实位置：被打断时新节点要接着它走，而不是从上一段的终点跳过去。
   const capsuleAnchor = useRef<{ index: number; left: number | null } | null>(null)
   const capsuleAnimation = useRef<{
@@ -36,9 +64,23 @@ export function Layout({ children }: { children: React.ReactNode }) {
   } | null>(null)
   const [menu, setMenu] = useState<'user' | 'bell' | null>(null),
     [items, setItems] = useState<Notice[]>([])
+  const menuRef = useRef<'user' | 'bell' | null>(null)
+  menuRef.current = menu
   const writeSlot = useRef<HTMLSpanElement>(null)
   const [unread, setUnread] = useState(0)
   const userId = site.user?.id
+  const track = getLayoutTrack(location.pathname)
+
+  const closeMenu = useCallback((restoreFocus = false) => {
+    const activeMenu = menuRef.current
+    if (!activeMenu) return
+    setMenu(null)
+    if (restoreFocus) {
+      if (activeMenu === 'bell') bellBtnRef.current?.focus({ preventScroll: true })
+      else if (activeMenu === 'user') userBtnRef.current?.focus({ preventScroll: true })
+    }
+  }, [])
+
   useLayoutEffect(() => {
     const slot = writeSlot.current!
     // 相邻的导航与用户区在入口出现/消失时用 transform 让位（FLIP），布局只在开始时变一次。
@@ -86,18 +128,23 @@ export function Layout({ children }: { children: React.ReactNode }) {
       cancelFlip(neighbours)
     }
   }, [location.pathname, userId])
+
   useEffect(() => {
-    const close = () => setMenu(null),
-      key = (event: KeyboardEvent) => {
-        if (event.key === 'Escape') close()
+    const onOutsideClick = () => closeMenu(false)
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && menuRef.current) {
+        event.preventDefault()
+        closeMenu(true)
       }
-    document.addEventListener('click', close)
-    document.addEventListener('keydown', key)
-    return () => {
-      document.removeEventListener('click', close)
-      document.removeEventListener('keydown', key)
     }
-  }, [])
+    document.addEventListener('click', onOutsideClick)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('click', onOutsideClick)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [closeMenu])
+
   useEffect(() => {
     if (!header.current || !sentinel.current) return
     const resize = new ResizeObserver(() =>
@@ -116,6 +163,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       observer.disconnect()
     }
   }, [])
+
   useEffect(() => {
     if (!site.user) {
       setItems([])
@@ -141,9 +189,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
       clearTimeout(timer)
     }
   }, [site.user, toast])
+
   useEffect(() => {
     setMenu(null)
   }, [location.pathname])
+
   // 顶栏分段导航的胶囊指示器：只度量当前激活项，静止态由 left/width 直接落位，
   // 切换时用一段 transform 位移接上，复用 selection 时长与 out 缓动。
   const navIndex = location.pathname === '/' ? 0 : location.pathname === '/gallery' ? 1 : -1
@@ -210,9 +260,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
       if (capsuleAnimation.current?.animation === animation) capsuleAnimation.current = null
     })
   }, [])
+
   useLayoutEffect(() => {
     placeCapsule(true)
   }, [navIndex, site.user, placeCapsule])
+
   useEffect(() => {
     // 字号/字体在加载后到位会改变链接宽度：重排但不再补播位移。
     const settle = () => placeCapsule(false)
@@ -220,6 +272,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     document.fonts?.ready.then(settle).catch(() => {})
     return () => window.removeEventListener('resize', settle)
   }, [placeCapsule])
+
   return (
     <>
       <div className="top-material-sentinel" ref={sentinel} />
@@ -262,8 +315,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
               {site.user ? (
                 <>
                   <button
+                    ref={bellBtnRef}
+                    type="button"
                     className="bell-btn"
                     aria-label={`通知${unread ? `，${unread}条未读` : ''}`}
+                    aria-controls="bellDropdown"
                     aria-expanded={menu === 'bell'}
                     onClick={(event) => {
                       event.stopPropagation()
@@ -279,8 +335,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
                     {!!unread && <span className="bell-badge">{unread}</span>}
                   </button>
                   <button
+                    ref={userBtnRef}
+                    type="button"
                     className="avatar-btn"
                     aria-label="账号菜单"
+                    aria-controls="userDropdown"
                     aria-expanded={menu === 'user'}
                     onClick={(event) => {
                       event.stopPropagation()
@@ -290,40 +349,54 @@ export function Layout({ children }: { children: React.ReactNode }) {
                     <Avatar name={site.user.name} url={site.user.avatarUrl} className="small" />
                   </button>
                   <Presence
+                    id="bellDropdown"
                     open={menu === 'bell'}
                     className="dropdown bell-dropdown"
                     onClick={(event) => event.stopPropagation()}
                   >
-                    <div className="dropdown-name">新评论</div>
+                    <div className="dropdown-name">
+                      <span>新评论</span>
+                      {items.length > 0 && <span className="status-pill">{items.length}</span>}
+                    </div>
                     {items.length ? (
                       items.map((item) => (
                         <Link
                           key={item.id}
                           className="bell-item"
                           to={`/post/${item.post_id}?comment=${item.id}`}
-                          onClick={() => setMenu(null)}
+                          onClick={() => closeMenu(false)}
                         >
-                          <span className="bell-item-line">
-                            <strong>{item.author}</strong>: {item.content}
+                          <Avatar name={item.author} className="bell-avatar" />
+                          <span className="bell-item-body">
+                            <span className="bell-item-head">
+                              <strong className="bell-item-author">{item.author}</strong>
+                              <span className="bell-item-time">
+                                {formatRelativeNoticeTime(item.created_at)}
+                              </span>
+                            </span>
+                            <span className="bell-item-line">{item.content}</span>
                           </span>
                         </Link>
                       ))
                     ) : (
                       <div className="bell-empty">暂无新评论</div>
                     )}
-                    <NotificationToggle inMenu />
+                    <div className="bell-footer">
+                      <NotificationToggle inMenu />
+                    </div>
                   </Presence>
                   <Presence
+                    id="userDropdown"
                     open={menu === 'user'}
                     className="dropdown"
                     onClick={(event) => event.stopPropagation()}
                   >
                     <div className="dropdown-name">{site.user.name}</div>
-                    <Link to="/account" className="dropdown-item" onClick={() => setMenu(null)}>
+                    <Link to="/account" className="dropdown-item" onClick={() => closeMenu(false)}>
                       <User className="icon" />
                       <span>账号设置</span>
                     </Link>
-                    <Link to="/settings" className="dropdown-item" onClick={() => setMenu(null)}>
+                    <Link to="/settings" className="dropdown-item" onClick={() => closeMenu(false)}>
                       <Settings className="icon" />
                       <span>设置</span>
                     </Link>
@@ -332,7 +405,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                       type="button"
                       className="dropdown-item logout"
                       onClick={async () => {
-                        setMenu(null)
+                        closeMenu(false)
                         try {
                           await notifications.disable()
                           await api('/api/logout', { method: 'POST' })
@@ -358,7 +431,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </nav>
         </div>
       </header>
-      <main id="main" className="container">
+      <main id="main" className="container" data-track={track}>
         {children}
       </main>
       <nav className="mobile-nav" aria-label="主要导航">

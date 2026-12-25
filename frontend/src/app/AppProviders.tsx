@@ -10,6 +10,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from 'react'
+import { AlertTriangle } from 'lucide-react'
 import { api } from '../lib/api'
 import type { Post, Site } from '../lib/types'
 import { errorMessage } from '../lib/types'
@@ -143,24 +144,60 @@ export function AppProviders({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => setMessage(''), 5000)
     return () => clearTimeout(timer)
   }, [message])
-  if (!site)
+  if (!site) {
+    if (error) {
+      return (
+        <main className="container" data-track="reading">
+          <section className="error-fallback-card">
+            <span className="error-fallback-icon" aria-hidden="true">
+              <AlertTriangle className="icon" />
+            </span>
+            <h1>页面暂时无法打开</h1>
+            <p className="error-fallback-message" role="alert">
+              {error}
+            </p>
+            <p className="error-fallback-note">未发布草稿仍保存在此浏览器。</p>
+            <div className="error-fallback-actions">
+              <button type="button" className="btn" onClick={() => location.reload()}>
+                重新加载
+              </button>
+            </div>
+          </section>
+        </main>
+      )
+    }
     return (
-      <main className="container">
-        <div className="empty-tip" role="status">
-          {error || '正在打开日常…'}
-          {error && <button onClick={() => location.reload()}>重新加载</button>}
+      <main className="container" data-track="reading">
+        <div className="boot-shell" role="status" aria-live="polite">
+          <div className="skeleton-block boot-title-skeleton" aria-hidden="true" />
+          <div className="boot-lines" aria-hidden="true">
+            <div className="skeleton-block boot-line" />
+            <div className="skeleton-block boot-line" />
+            <div className="skeleton-block boot-line short" />
+          </div>
+          <div className="boot-status">
+            <span className="pulse-dot" aria-hidden="true" />
+            <span>正在打开日常…</span>
+          </div>
         </div>
       </main>
     )
+  }
+  const isErrorToast = /失败|错误|无法/.test(message)
   return (
     <AppContext.Provider value={value}>
       <PostMenuContext.Provider value={postMenu}>
         <ComposerContext.Provider value={composer}>
           {children}
           {message && (
-            <div className="toast" role="status">
-              {message}
-              <button onClick={() => setMessage('')} aria-label="关闭提示">
+            <div className="toast" data-tone={isErrorToast ? 'danger' : undefined} role="status">
+              <span className="toast-message">{message}</span>
+              <button
+                type="button"
+                className="toast-close"
+                onClick={() => setMessage('')}
+                aria-label="关闭提示"
+              >
                 ×
               </button>
             </div>
