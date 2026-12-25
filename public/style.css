@@ -1285,6 +1285,7 @@ body.lightbox-open { overflow: hidden; }
   .lb-next { right: 6px; }
   .toast {
     left: 50%; right: auto; transform: translateX(-50%);
+    width: max-content; max-width: calc(100vw - 32px); border-radius: 20px;
     bottom: calc(82px + env(safe-area-inset-bottom));
   }
 }
