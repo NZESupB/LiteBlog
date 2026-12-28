@@ -12,6 +12,7 @@ export { newDraftId, draftIdFor } from './composer-draft.js'
 export { uploadProgressText } from './upload-progress.js'
 
 const pendingStates = ['processing', 'uploading', 'selecting']
+const maxConcurrentImages = 3
 const failureDetail = (error) =>
   `${error.name && error.name !== 'Error' ? `${error.name}：` : ''}${error.message || error}`
 
@@ -232,18 +233,33 @@ export function createComposerService({
       if (!disposed && !item._removed) emit()
     }
   }
+  // 新选、草稿恢复和重试共用队列。原件先交给草稿缓存，解码和上传再排队。
+  const imageQueue = []
+  let activeImages = 0
   async function processImage(item) {
     if (disposed || item._removed) return
     item._kind = 'image'
     item._status = 'processing'
-    emit()
+    const original = item instanceof Blob ? item : item._originalFile
+    if (original instanceof Blob) {
+      original._id = item._id
+      void cacheOriginal(item, original)
+    }
+    if (activeImages < maxConcurrentImages) activeImages++
+    else await new Promise((resolve) => imageQueue.push(resolve))
+    try {
+      if (!disposed && !item._removed) await uploadImage(item, original)
+    } finally {
+      const next = imageQueue.shift()
+      if (next) next()
+      else activeImages--
+    }
+  }
+  async function uploadImage(item, original) {
     const current = controller()
     let phase = '原件读取'
     try {
-      const original = item instanceof Blob ? item : item._originalFile
       if (!(original instanceof Blob)) throw new Error('请重新选择原始照片继续处理')
-      original._id = item._id
-      void cacheOriginal(item, original)
       phase = '图片格式处理'
       const compressed = await prepareImage(item._uploadStill || original)
       if (disposed || item._removed) return
@@ -664,7 +680,11 @@ export function createComposerService({
     addFiles,
     remove,
     keepStill,
-    retryImage: processImage,
+    retryImage(item) {
+      const pending = processImage(item)
+      emit()
+      return pending
+    },
     retryVideo,
     selectVariant,
     imageAction: ai.imageAction,
