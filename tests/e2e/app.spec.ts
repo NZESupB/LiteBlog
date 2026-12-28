@@ -716,3 +716,39 @@ test('Apple 指南与网页确认的四种宽度、明暗和减少动态', async
     }
   }
 })
+
+test('批量选择 51 张照片时限制并发，发布后能完整读取', async ({ page }) => {
+  await login(page)
+  await compose(page)
+  let active = 0
+  let peak = 0
+  let uploads = 0
+  await page.route('**/api/uploads', async (route) => {
+    uploads++
+    peak = Math.max(peak, ++active)
+    const response = await route.fetch()
+    active--
+    await route.fulfill({ response })
+  })
+  await page.locator('.album-input').evaluate((input: HTMLInputElement) => {
+    const canvas = document.createElement('canvas')
+    const context = canvas.getContext('2d')!
+    const files = new DataTransfer()
+    for (let i = 0; i < 51; i++) {
+      context.fillStyle = `rgb(${i}, 0, 0)`
+      context.fillRect(0, 0, canvas.width, canvas.height)
+      const bytes = Uint8Array.from(atob(canvas.toDataURL().split(',')[1]), (c) => c.charCodeAt(0))
+      files.items.add(new File([bytes], String(i) + '.png', { type: 'image/png' }))
+    }
+    input.files = files.files
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await expect(page.locator('.preview-item .upload-badge')).toHaveCount(51, { timeout: 20000 })
+  await page.getByRole('button', { name: '发布', exact: true }).click()
+  await expect(page.locator('.composer-overlay')).toHaveCount(0)
+  const response = await page.request.get('/api/posts?limit=1')
+  const { posts } = await response.json()
+  expect(posts[0].images).toHaveLength(51)
+  expect(uploads).toBe(51)
+  expect(peak).toBeLessThanOrEqual(3)
+})
