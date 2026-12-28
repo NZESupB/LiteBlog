@@ -8,6 +8,13 @@ import { Avatar } from '../../components/Avatar'
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { attachInlineInputViewport } from '../../native/composer-viewport.js'
 import { attachEmojiButton, closeEmojiPanel } from '../../native/ui/emoji-picker.js'
+import {
+  animateCollapse,
+  disposeAnimations,
+  motionTiming,
+  prefersReducedMotion,
+  resetCollapse,
+} from '../../native/ui/motion.js'
 import { claimCommentsEditing, registerCommentsEditor } from './editing-scope.js'
 import { enqueueCommentWrite } from './write-queue.js'
 
@@ -86,10 +93,6 @@ function formatCommentTime(createdAt: string): string {
   const timeStr = `${pad(date.getHours())}:${pad(date.getMinutes())}`
   if (isToday) return `今天 ${timeStr}`
   return `${date.getMonth() + 1}月${date.getDate()}日 ${timeStr}`
-}
-
-function prefersReducedMotion() {
-  return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
 function highlightComment(targetId: number, focus = false) {
@@ -197,15 +200,15 @@ function CommentEditor({
 export function Comments({
   post,
   single = false,
-  composing,
-  focusRequest = 0,
-  onClose,
+  composerId,
+  action,
+  onOpenChange,
 }: {
   post: Post
   single?: boolean
-  composing: boolean
-  focusRequest?: number
-  onClose?: () => void
+  composerId?: string
+  action?: { seq: number; mode: 'open' | 'toggle' }
+  onOpenChange?: (open: boolean) => void
 }) {
   const { site } = useApp()
   const [comments, setComments] = useState<Comment[]>([])
@@ -218,13 +221,25 @@ export function Comments({
   const [editError, setEditError] = useState<{ token: number; message: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [savingTokens, setSavingTokens] = useState<readonly number[]>([])
-  const [replyOpen, setReplyOpen] = useState(false)
-  const showForm = composing || replyOpen
-  const form = useRef<HTMLFormElement>(null),
+  const [formOpen, setFormOpen] = useState(false)
+  const showForm = Boolean(site.user) && formOpen
+  const [mounted, setMounted] = useState(showForm)
+  if (showForm && !mounted) setMounted(true)
+  const revealRef = useRef<HTMLDivElement>(null),
+    sectionRef = useRef<HTMLElement>(null),
+    shellRef = useRef<HTMLDivElement>(null),
+    form = useRef<HTMLFormElement>(null),
     input = useRef<HTMLTextAreaElement>(null),
     emoji = useRef<HTMLButtonElement>(null)
   const draft = useRef<HTMLTextAreaElement | null>(null)
   const composingRef = useRef(false)
+  const showFormRef = useRef(showForm)
+  showFormRef.current = showForm
+  const prevShowFormRef = useRef(false)
+  const collapseModeRef = useRef<'none' | 'reveal' | 'shell'>('none')
+  const lastActionSeqRef = useRef(0)
+  const commentsCountRef = useRef(comments.length)
+  commentsCountRef.current = comments.length
   const edits = useRef(0)
   const submission = useRef<AbortController | null>(null)
   const sessionSeq = useRef(0)
@@ -235,10 +250,112 @@ export function Comments({
   const userId = site.user?.id
   const closeForm = useCallback(() => {
     setReply(null)
-    setReplyOpen(false)
-    onClose?.()
+    setFormOpen(false)
     closeEmojiPanel(true)
-  }, [onClose])
+  }, [])
+  useEffect(() => {
+    onOpenChange?.(showForm)
+  }, [showForm, onOpenChange])
+  useEffect(() => {
+    if (!action || action.seq === lastActionSeqRef.current) return
+    lastActionSeqRef.current = action.seq
+    if (!userId) return
+    if (action.mode === 'toggle' && showFormRef.current) {
+      if (reply) {
+        setReply(null)
+        setFocusVersion((value) => value + 1)
+        return
+      }
+      if (!input.current?.value.trim()) {
+        closeForm()
+        return
+      }
+      setFocusVersion((value) => value + 1)
+      return
+    }
+    setReply(null)
+    setFormOpen(true)
+    setFocusVersion((value) => value + 1)
+  }, [action, closeForm, reply, userId])
+  useLayoutEffect(() => {
+    const reveal = revealRef.current
+    const section = sectionRef.current
+    const shell = shellRef.current
+    const formNode = form.current
+    if (!mounted) {
+      resetCollapse(reveal)
+      collapseModeRef.current = 'none'
+      prevShowFormRef.current = false
+      return
+    }
+    const wasOpen = prevShowFormRef.current
+    if (showForm === wasOpen) return
+    prevShowFormRef.current = showForm
+
+    if (showForm) {
+      // 中途打断收起再次展开时，清理已取消的旧草稿与内联高度，按空表单重新测量目标高度。
+      if (input.current && shell?.inert) {
+        input.current.value = ''
+        input.current.style.height = ''
+      }
+      if (shell) shell.inert = false
+      if (commentsCountRef.current === 0) {
+        resetCollapse(shell)
+        collapseModeRef.current = 'reveal'
+        void animateCollapse(reveal, true, {
+          content: section,
+          openDuration: motionTiming.commentOpen,
+          closeDuration: motionTiming.commentClose,
+        })
+      } else {
+        resetCollapse(reveal)
+        collapseModeRef.current = 'shell'
+        void animateCollapse(shell, true, {
+          content: formNode,
+          openDuration: motionTiming.commentOpen,
+          closeDuration: motionTiming.commentClose,
+        })
+      }
+      return
+    }
+
+    if (shell) shell.inert = true
+    const finishClose = () => {
+      if (!showFormRef.current) setMounted(false)
+    }
+    if (commentsCountRef.current === 0) {
+      resetCollapse(shell)
+      collapseModeRef.current = 'reveal'
+      void animateCollapse(reveal, false, {
+        content: section,
+        openDuration: motionTiming.commentOpen,
+        closeDuration: motionTiming.commentClose,
+        onComplete: finishClose,
+      })
+    } else {
+      resetCollapse(reveal)
+      collapseModeRef.current = 'shell'
+      void animateCollapse(shell, false, {
+        content: formNode,
+        openDuration: motionTiming.commentOpen,
+        closeDuration: motionTiming.commentClose,
+        onComplete: finishClose,
+      })
+    }
+  }, [showForm, mounted])
+  useLayoutEffect(() => {
+    if (comments.length > 0 && collapseModeRef.current === 'reveal') {
+      resetCollapse(revealRef.current)
+      collapseModeRef.current = 'none'
+      if (!showFormRef.current) setMounted(false)
+    }
+  }, [comments.length])
+  useEffect(() => {
+    const reveal = revealRef.current
+    return () => {
+      if (reveal) disposeAnimations(reveal)
+    }
+  }, [])
   useEffect(() => {
     return () => {
       submission.current?.abort()
@@ -295,15 +412,17 @@ export function Comments({
       composingRef.current = false
       closeEmojiPanel(true)
     }
-  }, [site.user, showForm])
+  }, [site.user, showForm, mounted])
   useEffect(() => {
     if (showForm && userId) input.current?.focus({ preventScroll: true })
-  }, [showForm, focusVersion, focusRequest, userId])
+  }, [showForm, focusVersion, userId])
   useEffect(() => {
     if (!showForm) return
     const onOutside = (event: MouseEvent) => {
       const target = event.target as Node | null
       if (form.current?.contains(target)) return
+      const trigger = target instanceof Element ? target.closest('.post-comment-trigger') : null
+      if (trigger && composerId && trigger.getAttribute('aria-controls') === composerId) return
       if (
         target instanceof Element &&
         (target.closest('.emoji-panel') ||
@@ -322,7 +441,7 @@ export function Comments({
       clearTimeout(timer)
       document.removeEventListener('click', onOutside)
     }
-  }, [showForm, closeForm])
+  }, [showForm, closeForm, composerId])
   useEffect(() => {
     const idParam = new URLSearchParams(location.search).get('comment')
     if (!idParam) {
@@ -432,247 +551,263 @@ export function Comments({
   const canCollapse = !single && comments.length > 3
   const visibleComments = canCollapse && !expanded ? comments.slice(-2) : comments
   return (
-    <section className="comments" aria-label="评论">
-      {canCollapse && (
-        <button
-          type="button"
-          className="comments-toggle"
-          aria-expanded={expanded}
-          disabled={Boolean(session) || showForm}
-          onClick={() => setExpanded((value) => !value)}
-        >
-          {expanded ? (
-            <>
-              <ChevronUp className="icon" size={15} aria-hidden="true" />
-              <span>收起评论（共 {comments.length} 条）</span>
-            </>
-          ) : (
-            <>
-              <ChevronDown className="icon" size={15} aria-hidden="true" />
-              <span>展开全部 {comments.length} 条评论（当前显示最新 2 条）</span>
-            </>
-          )}
-        </button>
-      )}
-      <div className="comment-list">
-        {visibleComments.map((comment) => {
-          const safeCommentDate = (() => {
-            try {
-              const d = parseTime(comment.created_at)
-              return isNaN(d.getTime()) ? null : d
-            } catch {
-              return null
-            }
-          })()
-          const safeUpdatedDate = (() => {
-            if (!comment.updated_at) return null
-            try {
-              const d = parseTime(comment.updated_at)
-              return isNaN(d.getTime()) ? null : d
-            } catch {
-              return null
-            }
-          })()
-          const createdLabel = safeCommentDate ? safeCommentDate.toLocaleString('zh-CN') : comment.created_at
-          const updatedLabel = safeUpdatedDate ? safeUpdatedDate.toLocaleString('zh-CN') : ''
-          const editing = session?.id === comment.id
-          return (
-            <div className="comment" key={comment.id} id={`comment-${comment.id}`} tabIndex={-1}>
-              <Avatar name={comment.author} url={comment.avatarUrl} className="comment-avatar" />
-              <div className="comment-body">
-                <div className="comment-header">
-                  <div className="comment-meta">
-                    <strong className="comment-author-name">{comment.author}</strong>
-                    {comment.reply_author && (
-                      <span className="comment-reply-meta">
-                        回复 <b>@{comment.reply_author}</b>
-                      </span>
-                    )}
+    <div className="comments-reveal" ref={revealRef}>
+      <section
+        className={`comments${comments.length === 0 ? ' comments-solo' : ''}`}
+        ref={sectionRef}
+        aria-label="评论"
+      >
+        {canCollapse && (
+          <button
+            type="button"
+            className="comments-toggle"
+            aria-expanded={expanded}
+            disabled={Boolean(session) || showForm}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {expanded ? (
+              <>
+                <ChevronUp className="icon" size={15} aria-hidden="true" />
+                <span>收起评论（共 {comments.length} 条）</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown className="icon" size={15} aria-hidden="true" />
+                <span>展开全部 {comments.length} 条评论（当前显示最新 2 条）</span>
+              </>
+            )}
+          </button>
+        )}
+        <div className="comment-list">
+          {visibleComments.map((comment) => {
+            const safeCommentDate = (() => {
+              try {
+                const d = parseTime(comment.created_at)
+                return isNaN(d.getTime()) ? null : d
+              } catch {
+                return null
+              }
+            })()
+            const safeUpdatedDate = (() => {
+              if (!comment.updated_at) return null
+              try {
+                const d = parseTime(comment.updated_at)
+                return isNaN(d.getTime()) ? null : d
+              } catch {
+                return null
+              }
+            })()
+            const createdLabel = safeCommentDate
+              ? safeCommentDate.toLocaleString('zh-CN')
+              : comment.created_at
+            const updatedLabel = safeUpdatedDate ? safeUpdatedDate.toLocaleString('zh-CN') : ''
+            const editing = session?.id === comment.id
+            return (
+              <div className="comment" key={comment.id} id={`comment-${comment.id}`} tabIndex={-1}>
+                <Avatar name={comment.author} url={comment.avatarUrl} className="comment-avatar" />
+                <div className="comment-body">
+                  <div className="comment-header">
+                    <div className="comment-meta">
+                      <strong className="comment-author-name">{comment.author}</strong>
+                      {comment.reply_author && (
+                        <span className="comment-reply-meta">
+                          回复 <b>@{comment.reply_author}</b>
+                        </span>
+                      )}
+                    </div>
+                    <time
+                      className="comment-time"
+                      dateTime={safeCommentDate ? safeCommentDate.toISOString() : undefined}
+                      title={updatedLabel ? `发布于 ${createdLabel} · 编辑于 ${updatedLabel}` : createdLabel}
+                    >
+                      {formatCommentTime(comment.created_at)}
+                      {updatedLabel ? ' · 已编辑' : ''}
+                    </time>
                   </div>
-                  <time
-                    className="comment-time"
-                    dateTime={safeCommentDate ? safeCommentDate.toISOString() : undefined}
-                    title={updatedLabel ? `发布于 ${createdLabel} · 编辑于 ${updatedLabel}` : createdLabel}
-                  >
-                    {formatCommentTime(comment.created_at)}
-                    {updatedLabel ? ' · 已编辑' : ''}
-                  </time>
-                </div>
-                {editing && session ? (
-                  <CommentEditor
-                    key={`edit-${session.token}`}
-                    comment={comment}
-                    busy={savingTokens.includes(session.token)}
-                    draft={draft}
-                    onSave={(content) => void saveEditing(comment, session.token, content)}
-                    onCancel={() => cancelEditing(session.token)}
-                  />
-                ) : (
-                  <>
-                    {comment.reply_content && (
-                      <button
-                        type="button"
-                        className="comment-reply-quote"
-                        onClick={() => {
-                          const targetId = comment.reply_to
-                          if (!targetId) return
-                          const hidden =
-                            canCollapse && !expanded && !visibleComments.some((c) => c.id === targetId)
-                          if (hidden) {
-                            setExpanded(true)
-                            setPendingHighlight(targetId)
-                          } else {
-                            highlightComment(targetId, true)
-                          }
-                        }}
-                        title="点击跳转到原评论"
-                      >
-                        {comment.reply_content}
-                      </button>
-                    )}
-                    <p className="comment-text">{comment.content}</p>
-                    <div className="comment-actions">
-                      {site.user && (
+                  {editing && session ? (
+                    <CommentEditor
+                      key={`edit-${session.token}`}
+                      comment={comment}
+                      busy={savingTokens.includes(session.token)}
+                      draft={draft}
+                      onSave={(content) => void saveEditing(comment, session.token, content)}
+                      onCancel={() => cancelEditing(session.token)}
+                    />
+                  ) : (
+                    <>
+                      {comment.reply_content && (
                         <button
                           type="button"
-                          className="comment-action-btn"
+                          className="comment-reply-quote"
                           onClick={() => {
-                            ++edits.current
-                            setReplyOpen(true)
-                            setReply(comment)
-                            setFocusVersion((value) => value + 1)
+                            const targetId = comment.reply_to
+                            if (!targetId) return
+                            const hidden =
+                              canCollapse && !expanded && !visibleComments.some((c) => c.id === targetId)
+                            if (hidden) {
+                              setExpanded(true)
+                              setPendingHighlight(targetId)
+                            } else {
+                              highlightComment(targetId, true)
+                            }
                           }}
+                          title="点击跳转到原评论"
                         >
-                          <Reply className="icon" size={12} />
-                          <span>回复</span>
+                          {comment.reply_content}
                         </button>
                       )}
-                      {/* 入口只取决于服务端返回的 canEdit，客户端时钟偏移不影响权限。 */}
-                      {comment.canEdit === true && (
-                        <button
-                          type="button"
-                          className="comment-action-btn"
-                          onClick={() => startEditing(comment)}
-                        >
-                          <Pencil className="icon" size={12} />
-                          <span>编辑</span>
-                        </button>
-                      )}
-                      {site.user &&
-                        (comment.user_id === site.user.id || post.user_id === site.user.id) &&
-                        Date.now() - parseTime(comment.created_at).getTime() <= 86400000 && (
+                      <p className="comment-text">{comment.content}</p>
+                      <div className="comment-actions">
+                        {site.user && (
                           <button
                             type="button"
-                            className="comment-action-btn delete"
-                            onClick={() => setDeleteTarget(comment)}
+                            className="comment-action-btn"
+                            onClick={() => {
+                              ++edits.current
+                              setFormOpen(true)
+                              setReply(comment)
+                              setFocusVersion((value) => value + 1)
+                            }}
                           >
-                            <Trash2 className="icon" size={12} />
-                            <span>删除</span>
+                            <Reply className="icon" size={12} />
+                            <span>回复</span>
                           </button>
                         )}
-                    </div>
-                  </>
-                )}
+                        {/* 入口只取决于服务端返回的 canEdit，客户端时钟偏移不影响权限。 */}
+                        {comment.canEdit === true && (
+                          <button
+                            type="button"
+                            className="comment-action-btn"
+                            onClick={() => startEditing(comment)}
+                          >
+                            <Pencil className="icon" size={12} />
+                            <span>编辑</span>
+                          </button>
+                        )}
+                        {site.user &&
+                          (comment.user_id === site.user.id || post.user_id === site.user.id) &&
+                          Date.now() - parseTime(comment.created_at).getTime() <= 86400000 && (
+                            <button
+                              type="button"
+                              className="comment-action-btn delete"
+                              onClick={() => setDeleteTarget(comment)}
+                            >
+                              <Trash2 className="icon" size={12} />
+                              <span>删除</span>
+                            </button>
+                          )}
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
-            </div>
-          )
-        })}
-      </div>
-      {site.user && showForm && (
-        <form
-          className="comment-form"
-          ref={form}
-          onKeyDown={(event) => composerCancelKey(event, closeForm, composingRef.current)}
-          onSubmit={async (event) => {
-            event.preventDefault()
-            const node = input.current
-            if (busy || !node?.value.trim()) return
-            submission.current?.abort()
-            const controller = new AbortController()
-            submission.current = controller
-            const content = node.value
-            const version = edits.current
-            const replyToId = reply?.id
-            setBusy(true)
-            setError('')
-            try {
-              await json(
-                `/api/posts/${post.id}/comments`,
-                'POST',
-                {
-                  content: content.trim(),
-                  replyToId,
-                },
-                controller.signal,
-              )
-              if (controller.signal.aborted) return
-              if (edits.current === version && input.current === node && node.value === content) {
-                node.value = ''
-                closeForm()
-              }
-              setExpanded(true)
+            )
+          })}
+        </div>
+        {mounted && (
+          <div className="comment-composer-shell" ref={shellRef}>
+            <form
+              className="comment-form"
+              id={composerId}
+              ref={form}
+              onKeyDown={(event) => composerCancelKey(event, closeForm, composingRef.current)}
+              onSubmit={async (event) => {
+                event.preventDefault()
+                const node = input.current
+                if (busy || !node?.value.trim()) return
+                submission.current?.abort()
+                const controller = new AbortController()
+                submission.current = controller
+                const content = node.value
+                const version = edits.current
+                const replyToId = reply?.id
+                setBusy(true)
+                setError('')
+                try {
+                  await json(
+                    `/api/posts/${post.id}/comments`,
+                    'POST',
+                    {
+                      content: content.trim(),
+                      replyToId,
+                    },
+                    controller.signal,
+                  )
+                  if (controller.signal.aborted) return
+                  if (edits.current === version && input.current === node && node.value === content) {
+                    node.value = ''
+                    closeForm()
+                  }
+                  setExpanded(true)
+                  setRevision((n) => n + 1)
+                } catch (error) {
+                  if (!controller.signal.aborted) setError(errorMessage(error))
+                } finally {
+                  if (!controller.signal.aborted) setBusy(false)
+                }
+              }}
+            >
+              <div className="comment-form-head">
+                <span>{reply ? `回复 ${reply.author}` : '发表评论'}</span>
+                <button
+                  type="button"
+                  className="comment-form-close"
+                  aria-label="收起评论框"
+                  onClick={closeForm}
+                >
+                  <X className="icon" />
+                  <span>收起</span>
+                </button>
+              </div>
+              <textarea
+                ref={input}
+                className="comment-input"
+                aria-label="评论内容"
+                placeholder={reply ? '写下回复…' : '写下评论…'}
+                maxLength={500}
+                onInput={(event) => {
+                  ++edits.current
+                  fitTextarea(event.currentTarget)
+                }}
+                onKeyDown={(event) =>
+                  composerSubmitKey(event, () => form.current?.requestSubmit(), composingRef.current)
+                }
+              />
+              <div className="comment-form-foot">
+                <button ref={emoji} type="button" className="emoji-btn" aria-label="选择表情">
+                  <Smile className="icon" />
+                </button>
+                <button className="btn" disabled={busy}>
+                  发送
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+        {activeError && (
+          <p className="form-error" role="alert">
+            {activeError}
+          </p>
+        )}
+        {deleteTarget && (
+          <ConfirmDialog
+            title="确定删除这条评论吗？"
+            description="删除后将无法恢复这条评论。"
+            detail={`${deleteTarget.author}：${deleteTarget.content.slice(0, 60)}${deleteTarget.content.length > 60 ? '…' : ''}`}
+            confirmLabel="删除评论"
+            cancelLabel="取消"
+            busyLabel="正在删除…"
+            tone="danger"
+            onConfirm={async () => {
+              await api(`/api/posts/${post.id}/comments/${deleteTarget.id}`, {
+                method: 'DELETE',
+              })
               setRevision((n) => n + 1)
-            } catch (error) {
-              if (!controller.signal.aborted) setError(errorMessage(error))
-            } finally {
-              if (!controller.signal.aborted) setBusy(false)
-            }
-          }}
-        >
-          <div className="comment-form-head">
-            <span>{reply ? `回复 ${reply.author}` : '发表评论'}</span>
-            <button type="button" className="comment-form-close" aria-label="收起评论框" onClick={closeForm}>
-              <X className="icon" />
-              <span>收起</span>
-            </button>
-          </div>
-          <textarea
-            ref={input}
-            className="comment-input"
-            aria-label="评论内容"
-            placeholder={reply ? '写下回复…' : '写下评论…'}
-            maxLength={500}
-            onInput={(event) => {
-              ++edits.current
-              fitTextarea(event.currentTarget)
             }}
-            onKeyDown={(event) =>
-              composerSubmitKey(event, () => form.current?.requestSubmit(), composingRef.current)
-            }
+            onClose={() => setDeleteTarget(null)}
           />
-          <div className="comment-form-foot">
-            <button ref={emoji} type="button" className="emoji-btn" aria-label="选择表情">
-              <Smile className="icon" />
-            </button>
-            <button className="btn" disabled={busy}>
-              发送
-            </button>
-          </div>
-        </form>
-      )}
-      {activeError && (
-        <p className="form-error" role="alert">
-          {activeError}
-        </p>
-      )}
-      {deleteTarget && (
-        <ConfirmDialog
-          title="确定删除这条评论吗？"
-          description="删除后将无法恢复这条评论。"
-          detail={`${deleteTarget.author}：${deleteTarget.content.slice(0, 60)}${deleteTarget.content.length > 60 ? '…' : ''}`}
-          confirmLabel="删除评论"
-          cancelLabel="取消"
-          busyLabel="正在删除…"
-          tone="danger"
-          onConfirm={async () => {
-            await api(`/api/posts/${post.id}/comments/${deleteTarget.id}`, {
-              method: 'DELETE',
-            })
-            setRevision((n) => n + 1)
-          }}
-          onClose={() => setDeleteTarget(null)}
-        />
-      )}
-    </section>
+        )}
+      </section>
+    </div>
   )
 }

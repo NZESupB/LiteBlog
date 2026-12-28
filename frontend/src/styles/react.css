@@ -300,9 +300,20 @@
   font-weight: 500;
   cursor: pointer;
   transition:
-    background-color var(--dur-effect) var(--ease-effect),
-    color var(--dur-effect) var(--ease-effect),
-    border-color var(--dur-effect) var(--ease-effect);
+    background-color 220ms var(--ease-out),
+    color 220ms var(--ease-out),
+    border-color 220ms var(--ease-out);
+}
+.post-comment-trigger .icon {
+  transition: transform 220ms var(--ease-out);
+}
+.post-comment-trigger.is-expanded {
+  color: var(--accent-deep);
+  background: var(--accent-soft);
+  border-color: var(--status-accent-border);
+}
+.post-comment-trigger.is-expanded .icon {
+  transform: scale(1.08);
 }
 
 /* ---------- 相册专属状态 ---------- */
@@ -443,6 +454,16 @@
 }
 
 /* ---------- 评论项与交互 ---------- */
+.comments-reveal,
+.comment-composer-shell {
+  display: flow-root;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.comments-solo .comment-form {
+  margin-top: 0;
+}
 .comment-form-head {
   display: flex;
   flex: 1 1 100%;
@@ -2246,7 +2267,9 @@ form.settings-card {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .settings-card input[type='checkbox'].switch-input::after {
+  .settings-card input[type='checkbox'].switch-input::after,
+  .post-comment-trigger,
+  .post-comment-trigger .icon {
     transition: none;
   }
 }
