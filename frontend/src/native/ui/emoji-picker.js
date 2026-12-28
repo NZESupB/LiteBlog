@@ -1,21 +1,7 @@
 import { animatePresence, animateElement, motionTiming } from './motion.js'
 import { replaceSelection } from './text-selection.js'
+import { EMOJIS } from './emoji-data.js'
 
-const EMOJI_TEXT = `
-😀 😃 😄 😁 😆 😅 😂 🤣 🥹 😊 😇 🙂 🙃 😉 😌 😍 🥰 😘 😗 😙 😚
-😋 😛 😝 😜 🤪 🤨 🧐 🤓 😎 🤩 🥳 😏 😒 😞 😔 😟 😕 🙁 😣 😖
-😫 😩 🥺 😢 😭 😮‍💨 😤 😡 🤬 🤯 😳 🥵 🥶 😱 😨 😰 😥 😓 🫠 😶‍🌫️
-🤔 🫡 🤗 🤫 🫢 🤭 🥱 😴 🤤 😷 🤒 🤕 🤢 🤮 🤧 🥴 😵 🤐 🤠 🤡
-❤️ 🧡 💛 💚 💙 💜 🖤 🤍 🤎 💔 ❤️‍🔥 ❤️‍🩹 💕 💞 💓 💗 💖 💘 💝 💟
-👍 👎 👏 🙌 👐 🫶 🤝 👊 ✊ 🤛 🤜 🤞 ✌️ 🫰 🤟 🤘 👌 🤌 🤏 👈 👉 👆 👇 ☝️ 👋 🤚 🖐️ ✋ 🖖 ✍️ 🤳 🙏 💅
-💪 🦵 🦶 👂 👃 👁️ 👀 🧠 🫀 🫁 🦷 👅 👄
-🔥 ✨ 🌟 💫 💥 💢 💯 💤 💨 🎉 🎊 🎈 🎁 🎀 🪅 🎐 🧧 💌 💬 💭
-🌸 🌹 🌺 🌻 🌼 🌷 🍀 🍃 🍁 🍂 🌾 🌞 🌙 ⭐ ☀️ 🌤️ ⛅ 🌧️ ⛈️ ❄️ 🌈
-🐱 🐶 🐰 🦊 🐻 🐼 🐨 🐯 🦁 🐮 🐷 🐸 🐵 🐧 🐦 🐣 🦆 🦉 🦋 🐝 🐢 🐬 🐳
-☕ 🍵 🧃 🥤 🍶 🍺 🍻 🥂 🍷 🍸 🍹 🍰 🎂 🍦 🍧 🍨 🍩 🍪 🍫 🍬 🍭 🍮 🍯 🥐 🍞 🥖 🥨 🥯 🥞 🧇 🧀 🍗 🥩 🍔 🍟 🍕 🌭 🥪 🌮 🌯 🥗 🥘 🍝 🍜 🍲 🍛 🍣 🍱 🥟 🍤 🍙 🍚 🍘 🍥 🥮 🍢 🍡 🍓 🍒 🍎 🍉 🍑 🍊 🍋 🍍 🍌 🥑 🍅 🍇
-✈️ 🚗 🚲 🛵 🚂 🏠 🏕️ 🏖️ 🏙️ ⛰️ 🏔️ 🎡 🎢 🎨 🎬 🎤 🎧 🎼 🎹 🎸 🥁 🎮 🎯 🎲 📷 📸 📖 📚 ✏️ 📝 💡 ⏰ 🧭 🗝️ 🪄
-`
-const EMOJIS = EMOJI_TEXT.trim().split(/\s+/).filter(Boolean)
 let current = null
 let sequence = 0
 const keyboardInset = (host) => {
@@ -54,7 +40,11 @@ export function toggleEmojiPanel(input, trigger) {
   panel.className = `emoji-panel ${coarse ? 'emoji-panel-tray' : 'emoji-panel-popover'}`
   panel.setAttribute('role', 'dialog')
   panel.setAttribute('aria-label', '选择表情')
-  panel.innerHTML = `<div class="emoji-panel-surface"><div class="emoji-panel-head"><strong>表情</strong><button class="emoji-panel-close" type="button" aria-label="关闭表情面板">×</button></div><div class="emoji-grid">${EMOJIS.map((emoji) => `<button type="button" class="emoji-btn">${emoji}</button>`).join('')}</div></div>`
+  const buttons = EMOJIS.map(
+    ([emoji, name]) =>
+      `<button type="button" class="emoji-btn" data-emoji="${emoji}" aria-label="${emoji}" aria-description="${name}">${emoji}<span>${name}</span></button>`,
+  ).join('')
+  panel.innerHTML = `<div class="emoji-panel-surface"><div class="emoji-panel-head"><strong>表情</strong><button class="emoji-panel-close" type="button" aria-label="关闭表情面板">×</button></div><div class="emoji-grid">${buttons}</div></div>`
   for (const [name, value] of Object.entries({
     'aria-haspopup': 'dialog',
     'aria-controls': panel.id,
@@ -163,7 +153,7 @@ export function toggleEmojiPanel(input, trigger) {
       }
       const button = event.target.closest('.emoji-btn')
       if (button) {
-        replaceSelection(input, button.textContent)
+        replaceSelection(input, button.dataset.emoji)
         close({ restoreFocus: false })
       }
     },

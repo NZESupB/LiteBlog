@@ -48,10 +48,7 @@ const toolGroups = [
     ['list-ol', '有序列表', ListOrdered],
     ['tasklist', '任务列表', ListChecks],
   ],
-  [
-    ['link', '链接 (⌘K)', Link],
-    ['emoji', '表情', Smile],
-  ],
+  [['link', '链接 (⌘K)', Link]],
 ] as const
 export default function ComposerDialog({ post, origin }: { post: Post | null; origin: HTMLElement | null }) {
   const { site, closeComposer, changed, toast } = useApp()
@@ -203,6 +200,16 @@ function ComposerForm({
         </span>
       </div>
       <div ref={toolbar} className="md-toolbar" role="toolbar" aria-label="Markdown 格式">
+        <button
+          type="button"
+          data-md="emoji"
+          data-tooltip="表情"
+          aria-label="表情"
+          aria-haspopup="dialog"
+          disabled={state.busy}
+        >
+          <Smile className="icon" />
+        </button>
         <div className="md-toolbar-rail">
           {toolGroups.map((group, groupIndex) => (
             <div className="md-group" key={groupIndex}>

@@ -753,11 +753,12 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; cursor:
 .emoji-panel-head { display: flex; align-items: center; justify-content: space-between; min-height: 36px; padding: 0 4px 4px 8px; color: var(--muted); font-size: var(--fs-caption); }
 .emoji-panel-head strong { font-weight: 600; }
 .emoji-panel-close { display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); font-size: 18px; line-height: 1; }
-.emoji-grid { display: grid; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--separator-strong) transparent; }
-.emoji-grid button { min-width: 0; height: 40px; border: 0; border-radius: var(--radius-sm); background: none; font-size: var(--fs-headline); }
+.emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--separator-strong) transparent; }
+.emoji-grid button { flex-direction: column; gap: 4px; width: 100%; min-height: 56px; height: auto; padding: 5px 0; border: 0; border-radius: var(--radius-sm); background: none; font-size: var(--fs-headline); line-height: 1.2; }
+.emoji-grid button span { font-size: 12px; color: var(--muted); }
 .emoji-panel-popover { width: min(360px, calc(100vw - 16px)); will-change: transform, opacity; }
 .emoji-panel-popover .emoji-panel-surface { padding: 8px; border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); }
-.emoji-panel-popover .emoji-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); max-height: 232px; gap: 3px; padding: 2px; }
+.emoji-panel-popover .emoji-grid { max-height: min(240px, 100dvh - 80px); gap: 3px; padding: 2px; }
 
 @media (hover: none), (pointer: coarse) {
   .emoji-panel-tray {
@@ -770,8 +771,7 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; cursor:
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     box-shadow: 0 -18px 50px -20px rgba(40, 30, 35, .38);
   }
-  .emoji-panel-tray .emoji-grid { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); max-height: min(32dvh, 268px); gap: 4px; padding: 2px 0; }
-  .emoji-panel-tray .emoji-grid button { height: 44px; }
+  .emoji-panel-tray .emoji-grid { max-height: min(32dvh, 268px); gap: 4px; padding: 2px 0; }
   .emoji-panel-close { width: 44px; height: 44px; }
 }
 
@@ -1271,11 +1271,11 @@ body.lightbox-open { overflow: hidden; }
   .composer-body .compose { display: flex; flex-direction: column; width: 100%; }
   .composer-body .compose-actions { margin-top: auto; }
   .compose-heading { flex-direction: column; align-items: flex-start; gap: 6px; padding-right: 44px; }
-  .compose .md-toolbar { flex-direction: column; align-items: stretch; gap: 8px; }
-  .compose .md-toolbar-rail { width: 100%; padding: 2px 16px 2px 0; }
+  .compose .md-toolbar { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+  .compose .md-toolbar-rail { padding: 2px 16px 2px 0; }
   .compose .md-toolbar button { min-width: 44px; height: 44px; }
   .compose .md-toolbar .md-sep { height: 22px; margin: 0 4px; }
-  .compose .md-toolbar .ai-tools { display: flex; align-items: center; gap: 8px; margin: 0; padding: 0; border-left: 0; }
+  .compose .md-toolbar .ai-tools { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin: 0; padding: 0; border-left: 0; }
   .compose .md-toolbar .ai-tools .md-polish,
   .compose .md-toolbar .ai-tools .md-image { flex: 1; width: auto; height: 44px; justify-content: center; }
   .compose-actions { gap: 8px; }
