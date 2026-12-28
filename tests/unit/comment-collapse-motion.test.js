@@ -223,6 +223,37 @@ describe('animateCollapse 评论展开/收起动效契约', () => {
     expect(container.style.height).toBe('0px')
   })
 
+  it('取消动画后下一帧再落定一次，覆盖 Motion stop 的延迟写回', () => {
+    const frames = []
+    vi.stubGlobal('requestAnimationFrame', (callback) => {
+      frames.push(callback)
+      return frames.length
+    })
+    const { container, content } = createCollapsible(140)
+    const promise = animateCollapse(container, false, { content })
+    for (const control of controls) {
+      control.stop.mockImplementation(() => {
+        frames.push(() => {
+          container.style.height = '96px'
+          container.style.overflow = 'hidden'
+          content.style.opacity = '0.6'
+        })
+      })
+    }
+
+    resetCollapse(container)
+    expect(container.style.height).toBe('')
+    expect(content.style.opacity).toBe('')
+
+    // 先执行 Motion 的延迟写回，再执行 resetCollapse 排定的落定帧
+    while (frames.length) frames.shift()()
+    expect(container.style.height).toBe('')
+    expect(container.style.overflow).toBe('')
+    expect(content.style.opacity).toBe('')
+    expect(content.style.transform).toBe('')
+    return expect(promise).resolves.toEqual({ status: 'interrupted' })
+  })
+
   it('disposeAnimations 会取消进行中的折叠动画且不触发 onComplete', async () => {
     const { container, content } = createCollapsible(140)
     const onComplete = vi.fn()

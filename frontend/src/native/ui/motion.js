@@ -212,26 +212,63 @@ function parseCollapseTransform(raw, fallback) {
   return `translateY(${y}px) scale(${scale})`
 }
 
+function clearCollapseContentStyles(content) {
+  if (!content) return
+  content.style.opacity = ''
+  content.style.transform = ''
+  content.style.transformOrigin = ''
+  content.style.willChange = ''
+}
+
 function clearCollapseStyles(container, content) {
   container.style.height = ''
   container.style.overflow = ''
   container.style.willChange = ''
-  if (content) {
-    content.style.opacity = ''
-    content.style.transform = ''
-    content.style.transformOrigin = ''
-    content.style.willChange = ''
-  }
+  clearCollapseContentStyles(content)
+}
+
+const collapseCleanups = new WeakMap()
+
+// Motion 的 stop() 会在下一帧把最后采样值再写回内联样式；
+// 取消动画后立即落定的样式会被这一帧覆盖，因此下一帧再落定一次。
+// 若期间已开始新的折叠动画，则不再干预。
+function applyCollapseStyles(container, state, apply, contents = null) {
+  apply()
+  if (typeof requestAnimationFrame !== 'function') return
+  let entry = collapseCleanups.get(container)
+  if (!entry) collapseCleanups.set(container, (entry = { token: 0, state: null, apply: null, contents: new Set() }))
+  if (contents) for (const node of contents) entry.contents.add(node)
+  entry.token += 1
+  entry.state = state
+  entry.apply = apply
+  const token = entry.token
+  requestAnimationFrame(() => {
+    const current = collapseCleanups.get(container)
+    if (!current || current.token !== token) return
+    collapseCleanups.delete(container)
+    if (current.state ? collapses.get(container) !== current.state : collapses.has(container)) return
+    current.apply()
+  })
 }
 
 export function resetCollapse(container) {
   if (!container) return
   const state = collapses.get(container)
-  const content = state?.content
+  const content = state?.content || null
   collapses.delete(container)
   cancelChannels(container, ['collapse'])
   if (content) cancelChannels(content, ['collapse-transform', 'collapse-opacity'])
-  clearCollapseStyles(container, content || null)
+  const contents = new Set(collapseCleanups.get(container)?.contents || [])
+  if (content) contents.add(content)
+  applyCollapseStyles(
+    container,
+    null,
+    () => {
+      clearCollapseStyles(container, null)
+      for (const node of contents) clearCollapseContentStyles(node)
+    },
+    contents,
+  )
 }
 
 /**
@@ -281,17 +318,19 @@ export function animateCollapse(container, expanded, {
   if (reduced) {
     state.active = false
     if (expanded) {
-      clearCollapseStyles(container, targetContent)
+      applyCollapseStyles(container, state, () => clearCollapseStyles(container, targetContent))
     } else {
-      container.style.height = '0px'
-      container.style.overflow = 'hidden'
-      container.style.willChange = ''
-      if (targetContent !== container) {
-        targetContent.style.opacity = '0'
-        targetContent.style.transform = ''
-        targetContent.style.transformOrigin = ''
-        targetContent.style.willChange = ''
-      }
+      applyCollapseStyles(container, state, () => {
+        container.style.height = '0px'
+        container.style.overflow = 'hidden'
+        container.style.willChange = ''
+        if (targetContent !== container) {
+          targetContent.style.opacity = '0'
+          targetContent.style.transform = ''
+          targetContent.style.transformOrigin = ''
+          targetContent.style.willChange = ''
+        }
+      })
     }
     onComplete?.()
     return state.promise
@@ -309,7 +348,7 @@ export function animateCollapse(container, expanded, {
 
     if (targetHeight <= 0.5) {
       state.active = false
-      clearCollapseStyles(container, targetContent)
+      applyCollapseStyles(container, state, () => clearCollapseStyles(container, targetContent))
       onComplete?.()
       return state.promise
     }
@@ -358,13 +397,15 @@ export function animateCollapse(container, expanded, {
 
   if (fromHeight <= 0.5) {
     state.active = false
-    container.style.height = '0px'
-    container.style.overflow = 'hidden'
-    container.style.willChange = ''
-    if (targetContent !== container) {
-      targetContent.style.opacity = '0'
-      targetContent.style.willChange = ''
-    }
+    applyCollapseStyles(container, state, () => {
+      container.style.height = '0px'
+      container.style.overflow = 'hidden'
+      container.style.willChange = ''
+      if (targetContent !== container) {
+        targetContent.style.opacity = '0'
+        targetContent.style.willChange = ''
+      }
+    })
     onComplete?.()
     return state.promise
   }
