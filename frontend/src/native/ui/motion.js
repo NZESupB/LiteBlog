@@ -1,6 +1,7 @@
 // 常规交互唯一动效入口；插值、时间轴和底层动画执行统一交给本地 Motion。
 const owners = new WeakMap()
 const presences = new WeakMap()
+const collapses = new WeakMap()
 const running = new Set()
 let preference
 export const motionEasing = Object.freeze({
@@ -21,6 +22,7 @@ export const motionTiming = Object.freeze({
   imageOpen: 260, imageClose: 220, imageOut: 100, imageIn: 160,
   effectsOpen: 380, effectsOpenFade: 180, effectsClose: 280, effectsBackdrop: 240,
   backdrop: 180, settings: 220, popover: 180, headerWrite: 240,
+  commentOpen: 260, commentClose: 200,
 })
 const cssEasing = (points) => `cubic-bezier(${points.join(', ')})`
 
@@ -172,9 +174,14 @@ export function animatePresence(node, visible, {
 }
 
 export function disposeAnimations(root) {
+  if (!root) return
   for (const animation of [...running]) {
-    if (animation.node === root || root.contains?.(animation.node)) animation.cancel('disposed')
+    if (animation.node === root || root.contains?.(animation.node)) {
+      collapses.delete(animation.node)
+      animation.cancel('disposed')
+    }
   }
+  collapses.delete(root)
   const reset = (node) => {
     const state = presences.get(node)
     if (state) node.inert = state.inert
@@ -182,6 +189,219 @@ export function disposeAnimations(root) {
   }
   reset(root)
   for (const node of root.querySelectorAll?.('[class*="-presence"]') || []) reset(node)
+}
+
+const COLLAPSE_OPEN_TRANSFORM = 'translateY(-8px) scale(0.985)'
+const COLLAPSE_CLOSE_TRANSFORM = 'translateY(-6px) scale(0.985)'
+const COLLAPSE_REST_TRANSFORM = 'translateY(0px) scale(1)'
+
+function cancelChannels(node, channelNames) {
+  const channels = node && owners.get(node)
+  if (!channels) return
+  for (const name of channelNames) channels.get(name)?.cancel('interrupted')
+}
+
+function parseCollapseTransform(raw, fallback) {
+  if (!raw || raw === 'none') return fallback
+  const match = raw.match(/^matrix\(([^)]+)\)$/)
+  if (!match) return raw
+  const parts = match[1].split(',').map(Number)
+  if (parts.length !== 6 || parts.some(Number.isNaN)) return fallback
+  const scale = Math.max(0.5, Math.min(1.5, parts[0]))
+  const y = parts[5]
+  return `translateY(${y}px) scale(${scale})`
+}
+
+function clearCollapseStyles(container, content) {
+  container.style.height = ''
+  container.style.overflow = ''
+  container.style.willChange = ''
+  if (content) {
+    content.style.opacity = ''
+    content.style.transform = ''
+    content.style.transformOrigin = ''
+    content.style.willChange = ''
+  }
+}
+
+export function resetCollapse(container) {
+  if (!container) return
+  const state = collapses.get(container)
+  const content = state?.content
+  collapses.delete(container)
+  cancelChannels(container, ['collapse'])
+  if (content) cancelChannels(content, ['collapse-transform', 'collapse-opacity'])
+  clearCollapseStyles(container, content || null)
+}
+
+/**
+ * 平滑展开/收起高度折叠容器，并在内容节点上同步播放透明度与轻微位移/缩放。
+ * 展开完成后释放固定高度与 overflow: hidden，不截断多行自动增高或键盘预留空间；
+ * 中途打断时先读实时渲染高度与透明度再取消旧动画，保证反向衔接无跳变。
+ *
+ * @param {HTMLElement | null} container
+ * @param {boolean} expanded
+ * @param {{
+ *   content?: HTMLElement | null,
+ *   openDuration?: number,
+ *   closeDuration?: number,
+ *   easing?: readonly number[],
+ *   immediate?: boolean,
+ *   onComplete?: () => void,
+ * }} [options]
+ */
+export function animateCollapse(container, expanded, {
+  content = null,
+  openDuration = motionTiming.commentOpen,
+  closeDuration = motionTiming.commentClose,
+  easing = motionEasing.out,
+  immediate = false,
+  onComplete = /** @type {(() => void) | undefined} */ (undefined),
+} = {}) {
+  if (!container) return Promise.resolve({ status: 'disposed' })
+  const targetContent = content || container
+  let state = collapses.get(container)
+  if (state?.expanded === expanded && !immediate) return state.promise
+  const wasAnimating = Boolean(state?.active)
+  const computed = typeof getComputedStyle === 'function' ? getComputedStyle(targetContent) : null
+  const liveHeight = container.getBoundingClientRect?.().height ?? 0
+  const liveOpacity = wasAnimating && computed ? Number(computed.opacity) : Number.NaN
+  const liveTransform = wasAnimating && computed ? computed.transform : ''
+
+  cancelChannels(container, ['collapse'])
+  cancelChannels(targetContent, ['collapse-transform', 'collapse-opacity'])
+  if (state?.content && state.content !== targetContent) {
+    cancelChannels(state.content, ['collapse-transform', 'collapse-opacity'])
+  }
+
+  state = { expanded, active: true, content: targetContent, promise: Promise.resolve({ status: 'finished' }) }
+  collapses.set(container, state)
+
+  const reduced = immediate || prefersReducedMotion()
+  if (reduced) {
+    state.active = false
+    if (expanded) {
+      clearCollapseStyles(container, targetContent)
+    } else {
+      container.style.height = '0px'
+      container.style.overflow = 'hidden'
+      container.style.willChange = ''
+      if (targetContent !== container) {
+        targetContent.style.opacity = '0'
+        targetContent.style.transform = ''
+        targetContent.style.transformOrigin = ''
+        targetContent.style.willChange = ''
+      }
+    }
+    onComplete?.()
+    return state.promise
+  }
+
+  if (expanded) {
+    const fromHeight = wasAnimating ? liveHeight : 0
+    container.style.height = 'auto'
+    container.style.overflow = ''
+    const targetHeight = container.getBoundingClientRect?.().height ?? 0
+    const fromOpacity = Number.isFinite(liveOpacity) ? liveOpacity : 0
+    const fromTransform = wasAnimating
+      ? parseCollapseTransform(liveTransform, COLLAPSE_OPEN_TRANSFORM)
+      : COLLAPSE_OPEN_TRANSFORM
+
+    if (targetHeight <= 0.5) {
+      state.active = false
+      clearCollapseStyles(container, targetContent)
+      onComplete?.()
+      return state.promise
+    }
+
+    container.style.overflow = 'hidden'
+    container.style.willChange = 'height'
+    container.style.height = `${fromHeight}px`
+    if ('scrollTop' in container) container.scrollTop = 0
+
+    targetContent.style.transformOrigin = 'top center'
+    targetContent.style.willChange = 'transform, opacity'
+
+    const heightAnim = animateElement(
+      container,
+      { height: [`${fromHeight}px`, `${targetHeight}px`] },
+      { duration: openDuration, easing, channel: 'collapse' },
+    )
+    const transformAnim = animateElement(
+      targetContent,
+      { transform: [fromTransform, COLLAPSE_REST_TRANSFORM] },
+      { duration: openDuration, easing, channel: 'collapse-transform' },
+    )
+    const opacityAnim = animateElement(
+      targetContent,
+      { opacity: [fromOpacity, 1] },
+      { duration: Math.round(openDuration * 0.78), easing: motionEasing.fadeInFast, channel: 'collapse-opacity' },
+    )
+    state.promise = Promise.all([heightAnim.finished, transformAnim.finished, opacityAnim.finished]).then((results) => {
+      const finished = results.every((result) => result.status === 'finished')
+      if (finished && collapses.get(container) === state && state.expanded) {
+        state.active = false
+        clearCollapseStyles(container, targetContent)
+        onComplete?.()
+        return { status: 'finished' }
+      }
+      return { status: results.find((result) => result.status !== 'finished')?.status || 'interrupted' }
+    })
+    return state.promise
+  }
+
+  const fromHeight = liveHeight
+  const fromOpacity = Number.isFinite(liveOpacity) ? liveOpacity : 1
+  const fromTransform = wasAnimating
+    ? parseCollapseTransform(liveTransform, COLLAPSE_REST_TRANSFORM)
+    : COLLAPSE_REST_TRANSFORM
+
+  if (fromHeight <= 0.5) {
+    state.active = false
+    container.style.height = '0px'
+    container.style.overflow = 'hidden'
+    container.style.willChange = ''
+    if (targetContent !== container) {
+      targetContent.style.opacity = '0'
+      targetContent.style.willChange = ''
+    }
+    onComplete?.()
+    return state.promise
+  }
+
+  container.style.overflow = 'hidden'
+  container.style.willChange = 'height'
+  container.style.height = `${fromHeight}px`
+  targetContent.style.transformOrigin = 'top center'
+  targetContent.style.willChange = 'transform, opacity'
+
+  const heightAnim = animateElement(
+    container,
+    { height: [`${fromHeight}px`, '0px'] },
+    { duration: closeDuration, easing, channel: 'collapse' },
+  )
+  const transformAnim = animateElement(
+    targetContent,
+    { transform: [fromTransform, COLLAPSE_CLOSE_TRANSFORM] },
+    { duration: closeDuration, easing, channel: 'collapse-transform' },
+  )
+  const opacityAnim = animateElement(
+    targetContent,
+    { opacity: [fromOpacity, 0] },
+    { duration: Math.round(closeDuration * 0.72), easing: motionEasing.fadeInFast, channel: 'collapse-opacity' },
+  )
+  state.promise = Promise.all([heightAnim.finished, transformAnim.finished, opacityAnim.finished]).then((results) => {
+    const finished = results.every((result) => result.status === 'finished')
+    if (finished && collapses.get(container) === state && !state.expanded) {
+      state.active = false
+      container.style.willChange = ''
+      targetContent.style.willChange = ''
+      onComplete?.()
+      return { status: 'finished' }
+    }
+    return { status: results.find((result) => result.status !== 'finished')?.status || 'interrupted' }
+  })
+  return state.promise
 }
 
 // 静止态写 translateY(0) 而不是 'none':本地 Motion 会用目标值的函数结构去套源值的

@@ -34,7 +34,11 @@ export const PostCard = memo(function PostCard({ post, single = false }: { post:
   const { site, compose, changed, toast } = useApp()
   const { menu, setPostMenuId } = usePostMenu(post.id)
   const location = useLocation()
-  const [comments, setComments] = useState(0)
+  const [commentOpen, setCommentOpen] = useState(false)
+  const [commentAction, setCommentAction] = useState<{ seq: number; mode: 'open' | 'toggle' }>({
+    seq: 0,
+    mode: 'open',
+  })
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [reactions, setReactions] = useState(post.reactions)
   const [prevReactions, setPrevReactions] = useState(post.reactions)
@@ -61,7 +65,8 @@ export const PostCard = memo(function PostCard({ post, single = false }: { post:
     [post.content, imagesVisible],
   )
   useEffect(() => {
-    if (location.search.includes('comment=')) setComments((value) => value + 1)
+    if (location.search.includes('comment='))
+      setCommentAction((prev) => ({ seq: prev.seq + 1, mode: 'open' }))
   }, [location.search])
   useEffect(() => {
     const node = ref.current
@@ -132,7 +137,7 @@ export const PostCard = memo(function PostCard({ post, single = false }: { post:
                 type="button"
                 className="post-menu-comment"
                 onClick={() => {
-                  setComments((value) => value + 1)
+                  setCommentAction((prev) => ({ seq: prev.seq + 1, mode: 'open' }))
                   setPostMenuId(null)
                 }}
               >
@@ -226,8 +231,10 @@ export const PostCard = memo(function PostCard({ post, single = false }: { post:
           {textVisible && site.user && (
             <button
               type="button"
-              className="post-comment-trigger"
-              onClick={() => setComments((value) => value + 1)}
+              className={`post-comment-trigger${commentOpen ? ' is-expanded' : ''}`}
+              aria-expanded={commentOpen}
+              aria-controls={`comment-composer-${post.id}`}
+              onClick={() => setCommentAction((prev) => ({ seq: prev.seq + 1, mode: 'toggle' }))}
             >
               <MessageCircle className="icon" size={15} aria-hidden="true" />
               <span>写评论</span>
@@ -239,9 +246,9 @@ export const PostCard = memo(function PostCard({ post, single = false }: { post:
         <Comments
           post={post}
           single={single}
-          composing={comments > 0}
-          focusRequest={comments}
-          onClose={() => setComments(0)}
+          composerId={`comment-composer-${post.id}`}
+          action={commentAction}
+          onOpenChange={setCommentOpen}
         />
       )}
       {deleteOpen && (
